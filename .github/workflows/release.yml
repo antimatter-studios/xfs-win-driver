@@ -41,6 +41,10 @@ jobs:
             rust_target: aarch64-pc-windows-gnullvm
             llvm_mingw_archive: llvm-mingw-20260421-ucrt-aarch64.zip
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       LLVM_MINGW_VER: 20260421
       # Pin -- bumping requires verifying winfsp-rs still builds cleanly
@@ -205,6 +209,14 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
           "Built $exe ($((Get-Item $exe).Length) bytes)"
 
+      # Always call the script here so it emits the unsigned-build notice once.
+      - name: sign xfs.exe before packaging
+        shell: pwsh
+        env:
+          SIGNING_CERTIFICATE_BASE64: ${{ secrets.SIGNING_CERTIFICATE_BASE64 }}
+          SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+        run: ./scripts/sign-installers.ps1 -Path 'target/${{ matrix.rust_target }}/release/xfs.exe'
+
       - name: add WiX extensions + run installer/build.ps1
         shell: pwsh
         run: |
@@ -229,6 +241,19 @@ jobs:
           $exe = "target\${{ matrix.rust_target }}\release\xfs.exe"
           installer\build.ps1 -ExePath $exe -Arch ${{ matrix.arch }}
 
+      - name: sign the MSI and Setup.exe
+        shell: pwsh
+        env:
+          SIGNING_CERTIFICATE_BASE64: ${{ secrets.SIGNING_CERTIFICATE_BASE64 }}
+          SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          if ($env:SIGNING_CERTIFICATE_BASE64 -and $env:SIGNING_CERTIFICATE_PASSWORD) {
+            ./scripts/sign-installers.ps1 -Path @(
+              'dist/xfs-win-driver-*-${{ matrix.arch }}.msi'
+              'dist/xfs-win-driver-*-${{ matrix.arch }}-Setup.exe'
+            )
+          }
+
       - name: upload Setup.exe + MSI as workflow artefacts
         uses: actions/upload-artifact@v4
         with:
@@ -237,6 +262,15 @@ jobs:
             dist/xfs-win-driver-*-${{ matrix.arch }}-Setup.exe
             dist/xfs-win-driver-*-${{ matrix.arch }}.msi
           if-no-files-found: error
+
+      # Attest the same bytes the release serves, after any signing. Verify
+      # either installer with gh attestation verify <file> --repo antimatter-studios/xfs-win-driver.
+      - name: attest the installers
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/xfs-win-driver-*-${{ matrix.arch }}-Setup.exe
+            dist/xfs-win-driver-*-${{ matrix.arch }}.msi
 
       # Catches the winget License-Blocks-Install / Validation-Unattended-Failed
       # categories before they become a PR rejection. Runs on every build (tag
@@ -310,9 +344,9 @@ jobs:
           [ -n "$TAG" ] || { echo "::error::a manual run needs the tag input"; exit 1; }
           ls -l dist
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/release-notes.md" --prerelease --latest=false
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --prerelease --latest=false
           fi
           gh release upload "$TAG" dist/*-Setup.exe dist/*.msi installer/RELEASE-CHECKLIST.md \
             --repo "$GITHUB_REPOSITORY" --clobber
@@ -336,6 +370,8 @@ jobs:
     steps:
       - name: submit, or say why not
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:WINGET_TOKEN) {
@@ -346,11 +382,18 @@ jobs:
           try {
             Invoke-RestMethod $manifests -Headers @{ Authorization = "Bearer $env:WINGET_TOKEN" } | Out-Null
           } catch {
+            if ($_.Exception.Response.StatusCode -ne [System.Net.HttpStatusCode]::NotFound) { throw }
             Write-Host "::notice::$env:PACKAGE is not in winget-pkgs yet. The first version is submitted by hand (winget/ holds its manifests); every later version is submitted from here."
             exit 0
           }
-          $version = '${{ github.ref_name }}'.TrimStart('v')
-          $base = "https://github.com/${{ github.repository }}/releases/download/v$version"
+          # wingetcreate submits from the fork owned by the token's user.
+          $me = gh api user --jq .login
+          if ($LASTEXITCODE -ne 0 -or -not $me) { throw 'Could not identify the WINGET_TOKEN user' }
+          gh repo sync "$me/winget-pkgs" --source microsoft/winget-pkgs --branch master
+          if ($LASTEXITCODE -ne 0) { throw "Could not sync $me/winget-pkgs" }
+
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           .\wingetcreate.exe update $env:PACKAGE --version $version `
             --urls "$base/xfs-win-driver-$version-x64-Setup.exe|x64" "$base/xfs-win-driver-$version-arm64-Setup.exe|arm64" `
