@@ -157,7 +157,7 @@ fn the_build_attempts_signing_even_without_secrets() {
         "the first signing step must run even when secrets are absent"
     );
 
-    let script = read("scripts/sign-installers.ps1");
+    let script = read("scripts/sign-installers.ps1").replace("\r\n", "\n");
     assert!(
         script.contains(
             "if (-not $env:SIGNING_CERTIFICATE_BASE64 -or -not $env:SIGNING_CERTIFICATE_PASSWORD)"
