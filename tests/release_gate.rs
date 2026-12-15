@@ -143,3 +143,58 @@ fn winget_is_submitted_after_the_attach_and_only_with_a_token() {
         "the winget job does not use wingetcreate to submit the new version"
     );
 }
+
+#[test]
+fn the_build_attempts_signing_even_without_secrets() {
+    let release = read(".github/workflows/release.yml");
+    let build = job(&release, "build").expect("release.yml has a build job");
+    let sign_exe = build
+        .split("\n      - name: ")
+        .find(|step| step.starts_with("sign xfs.exe before packaging\n"))
+        .expect("the build must call the signing script before packaging");
+    assert!(
+        sign_exe.contains("./scripts/sign-installers.ps1") && !sign_exe.contains("\n        if:"),
+        "the first signing step must run even when secrets are absent"
+    );
+
+    let script = read("scripts/sign-installers.ps1");
+    assert!(
+        script.contains(
+            "if (-not $env:SIGNING_CERTIFICATE_BASE64 -or -not $env:SIGNING_CERTIFICATE_PASSWORD)"
+        ),
+        "the unsigned path must handle either signing secret being absent"
+    );
+    let (unsigned, _) = script
+        .split_once("}\n\n")
+        .expect("the unsigned branch must end before signing");
+    assert_eq!(
+        unsigned.matches("::notice::").count(),
+        1,
+        "an unsigned build must report exactly one notice"
+    );
+    assert!(
+        unsigned.contains("exit 0"),
+        "an unsigned build must continue successfully"
+    );
+}
+
+#[test]
+fn the_build_attests_both_installer_formats() {
+    let release = read(".github/workflows/release.yml");
+    let build = job(&release, "build").expect("release.yml has a build job");
+    assert!(
+        build.contains("    permissions:\n      contents: read\n      id-token: write\n      attestations: write"),
+        "the build job must be able to request an ID token and write attestations"
+    );
+    let attest = build
+        .split("\n      - name: ")
+        .find(|step| step.contains("uses: actions/attest-build-provenance@"))
+        .expect("the build job must attest the installers");
+    assert!(
+        !attest.contains("\n        if:")
+            && attest.contains("subject-path:")
+            && attest.contains("dist/xfs-win-driver-*-${{ matrix.arch }}-Setup.exe")
+            && attest.contains("dist/xfs-win-driver-*-${{ matrix.arch }}.msi"),
+        "both installer formats must be attested on every build"
+    );
+}
