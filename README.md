@@ -20,7 +20,7 @@ The Windows-driver scaffolding (SCM service, disk-arrival watcher, WinFsp.Launch
 
 ## Status
 
-Currently in development; first release pending.
+Released as a pre-release: [v0.1.0](https://github.com/antimatter-studios/xfs-win-driver/releases/tag/v0.1.0).
 
 - [x] CLI: `info`, `ls`, `cat`, `watch`, `service`, `mount`
 - [x] MBR/GPT partition parsing (via the skeleton's `partition` module)
@@ -35,11 +35,14 @@ Currently in development; first release pending.
 - [x] **x64 + arm64 Setup.exe** built per release tag by GH Actions (`.github/workflows/release.yml`)
 - [x] 31 tests passing (8 backend + 14 overlay unit + 9 integration)
 
+Shipped in v0.1.0:
+
+- [x] First versioned release (`v0.1.0`, pre-release)
+- [x] Runtime testing on Windows x64 with WinFsp installed — the release workflow installs the x64 installer silently on a Windows runner and runs the matrix against the installed driver; the manual real-device checklist remains in [`installer/RELEASE-CHECKLIST.md`](./installer/RELEASE-CHECKLIST.md)
+
 Not yet shipped:
 
-- [ ] First versioned release (`v0.1.0`)
-- [ ] winget submission (manifests staged at [`winget/`](./winget/))
-- [ ] Runtime testing on a Windows host with WinFsp installed (development happens on macOS; the Windows mount path compiles cleanly cross-target but hasn't been smoke-tested on real Windows yet — contributors with Windows 11 + WinFsp welcomed)
+- [ ] winget submission (manifests staged at [`winget/`](./winget/); the first version is submitted by hand)
 
 Out of scope (intentionally):
 
