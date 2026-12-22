@@ -91,7 +91,9 @@ enum Cmd {
         /// path on dismount. Useful for replay / audit. Requires the
         /// `overlay-sidecar` Cargo feature, which the released
         /// installers have; a build without it refuses the option
-        /// before anything is mounted.
+        /// before anything is mounted. A path that cannot be written is
+        /// refused then too, and a write that fails at dismount makes
+        /// the command fail.
         #[arg(long)]
         scratch_sidecar: Option<PathBuf>,
         // NO --scratch-rebuild. The sibling erofs driver has one: it
@@ -241,6 +243,7 @@ fn cmd_mount(
         // surfaces it in `--help`).
         mount::DismountPolicy::Discard
     };
+    policy.check()?;
     let write_mode = if ro {
         mount::WriteMode::ReadOnly
     } else {

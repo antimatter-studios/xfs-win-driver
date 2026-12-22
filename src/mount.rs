@@ -543,7 +543,7 @@ impl Mount {
 
     /// Apply the configured `DismountPolicy`. Public so the integration
     /// tests can drive it directly without going through a real WinFsp
-    /// host. Always called from `run_impl` on Ctrl-C as well.
+    /// host. `host_then_dismount` applies the same policy after a mount.
     ///
     /// `Discard` returns Ok with no side effects (the overlay is
     /// dropped when `Mount` itself drops). `Sidecar` writes a JSON
@@ -551,13 +551,7 @@ impl Mount {
     /// the merged tree and emits a fresh XFS image at the configured
     /// path.
     pub fn apply_dismount_policy(&self) -> Result<()> {
-        match &self.dismount_policy {
-            DismountPolicy::Discard => {
-                self.overlay.clear();
-                Ok(())
-            }
-            DismountPolicy::Sidecar(path) => write_sidecar(&self.overlay, path),
-        }
+        self.dismount_policy.apply(&self.overlay)
     }
 
     /// Mount this filesystem on a Windows drive letter / empty
@@ -584,12 +578,84 @@ fn run_impl(_mount: Mount, _mount_point: &str) -> Result<()> {
 
 #[cfg(all(windows, feature = "mount"))]
 fn run_impl(mount: Mount, mount_point: &str) -> Result<()> {
-    winfsp_adapter::run(mount, mount_point)
+    // The host takes ownership of `mount`, so what the dismount needs is
+    // taken first.
+    let overlay = mount.overlay.clone();
+    let policy = mount.dismount_policy.clone();
+    host_then_dismount(&overlay, &policy, || {
+        winfsp_adapter::run(mount, mount_point)
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Dismount-policy implementations.
 // ---------------------------------------------------------------------------
+
+impl DismountPolicy {
+    /// Refuse a policy that could not be carried out at dismount. To be
+    /// called before anything is mounted, while there are no changes to
+    /// lose (#47).
+    ///
+    /// It cannot promise the write will succeed: the disk may fill up, or
+    /// the directory may go, while the volume is mounted.
+    pub fn check(&self) -> Result<()> {
+        match self {
+            DismountPolicy::Discard => Ok(()),
+            DismountPolicy::Sidecar(path) => check_writable(path).with_context(|| {
+                format!(
+                    "--scratch-sidecar cannot be written to {}; nothing was mounted",
+                    path.display()
+                )
+            }),
+        }
+    }
+
+    fn apply(&self, overlay: &Overlay) -> Result<()> {
+        match self {
+            DismountPolicy::Discard => {
+                overlay.clear();
+                Ok(())
+            }
+            DismountPolicy::Sidecar(path) => write_sidecar(overlay, path),
+        }
+    }
+}
+
+/// Run `host` until the volume is dismounted, then apply `policy`.
+///
+/// A policy that fails is an error, because by then the overlay is the only
+/// copy of the user's changes and the exit status is all a launcher or a
+/// script sees (#47). A host that fails never served the volume, so there is
+/// nothing to keep and an earlier sidecar is left alone.
+pub fn host_then_dismount(
+    overlay: &Overlay,
+    policy: &DismountPolicy,
+    host: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    host()?;
+    policy
+        .apply(overlay)
+        .context("the volume was dismounted, but its changes were not saved")
+}
+
+/// Whether a file can be written at `path`, found out by opening one.
+///
+/// An existing file is opened without being truncated and nothing is written
+/// to it: it may be an earlier sidecar. A file that was not there is created
+/// and removed again.
+fn check_writable(path: &Path) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::ErrorKind;
+
+    match OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            // `create_new`, so that what is removed is what was created.
+            drop(OpenOptions::new().write(true).create_new(true).open(path)?);
+            std::fs::remove_file(path)
+        }
+        opened => opened.map(drop),
+    }
+}
 
 /// Serialise the overlay's snapshot to a JSON sidecar at `path`.
 /// `overlay-sidecar` feature gate: emits a hard error if the feature is
@@ -1661,23 +1727,13 @@ mod winfsp_adapter {
     /// `mount_point` accepts a drive letter (`X:`) or a path to an
     /// empty directory. Blocks until the user presses Ctrl-C, then
     /// unmounts. Mirrors `ext4-win-driver`'s `run` entry point.
+    ///
+    /// The staged changes are the caller's to keep or drop once this
+    /// returns: see `host_then_dismount`.
     pub fn run(mount: Mount, mount_point: &str) -> Result<()> {
         let _init = winfsp::winfsp_init().context("WinFsp not installed?")?;
 
         let read_only = mount.write_mode == WriteMode::ReadOnly;
-        // Clone the bits we need post-host-shutdown for the dismount
-        // policy — the host takes ownership of `mount` via the
-        // `XfsContext`, so we must capture references first. Both
-        // `Filesystem` and `Overlay` are wrapped in `Arc` (or behind
-        // one in `Mount`'s case), so cloning is cheap.
-        let dismount_overlay = mount.overlay.clone();
-        let dismount_policy = mount.dismount_policy.clone();
-        // The Filesystem is owned by Mount and isn't `Clone`. For the
-        // Rebuild policy we need a handle to it after the host stops.
-        // We achieve that by *opening it again* from the same image —
-        // it's an idempotent read-only open, and the per-mount handle
-        // inside `mount` may be dropped by the host on shutdown.
-        let dismount_image = mount.image.clone();
 
         let ctx = XfsContext::new(mount)?;
         let block_size = ctx.fs().superblock().blocksize;
@@ -1727,21 +1783,6 @@ mod winfsp_adapter {
 
         host.stop();
         host.unmount();
-
-        // Apply the configured dismount policy. Failures are surfaced
-        // to stderr but don't propagate further — the host has already
-        // torn down and the user has Ctrl-Ced; we want to maximise the
-        // chance of getting a clear diagnostic out.
-        match &dismount_policy {
-            super::DismountPolicy::Discard => {
-                dismount_overlay.clear();
-            }
-            super::DismountPolicy::Sidecar(path) => {
-                if let Err(e) = super::write_sidecar(&dismount_overlay, path) {
-                    eprintln!("warning: --scratch-sidecar failed: {e:#}");
-                }
-            }
-        }
         Ok(())
     }
 }
