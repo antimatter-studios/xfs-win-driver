@@ -1,0 +1,58 @@
+# Keeps a verified copy of the LLVM archives the installers are built with
+# on main, for when GitHub's release storage is down (#38).
+#
+# release.yml runs on tags, and a run on a tag can read the cache entries saved
+# on main but not those another tag's run saved. GitHub also drops an entry
+# nothing has read for seven days. So main saves them, and a run every three
+# days keeps them in use. It gates nothing: ci.yml fetches the same way.
+name: keep-downloads
+
+on:
+  schedule:
+    - cron: '23 4 */3 * *'
+  push:
+    branches: [main]
+    paths:
+      - scripts/fetch-llvm.sh
+      - scripts/fetch-newest.sh
+      - scripts/kept-download.sh
+      - scripts/newest-key.sh
+      - scripts/newest-release.sh
+      - .github/workflows/keep-downloads.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  llvm:
+    name: LLVM (${{ matrix.llvm_arch }})
+    # Windows, because an entry saved on another system is not found there.
+    # x64 for both: the arm64 archives are only checked and unpacked.
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm_arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: resolve the newest LLVM-MinGW and LLVM
+        id: newest-llvm
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/newest-key.sh llvm ${{ matrix.llvm_arch }}
+
+      - name: keep the verified LLVM archives for when their host is down
+        uses: actions/cache@v4
+        with:
+          path: tmp/kept-downloads
+          key: newest-llvm-${{ matrix.llvm_arch }}-${{ steps.newest-llvm.outputs.key }}
+          restore-keys: newest-llvm-${{ matrix.llvm_arch }}-
+
+      - name: fetch LLVM-MinGW (gnullvm toolchain) and LLVM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-llvm.sh ${{ matrix.llvm_arch }}
