@@ -2,16 +2,16 @@
 
 ## Overview
 
-Windows-first userspace tooling for **XFS** (Enhanced Read-Only File System) volumes, built on the [rust-fs-xfs](https://github.com/antimatter-studios/rust-fs-xfs) library (crate `rust-fs-xfs`) and the [WinFsp](https://winfsp.dev/) FUSE-equivalent for Windows.
+Windows-first userspace tooling for **XFS** volumes, built on the [rust-fs-xfs](https://github.com/antimatter-studios/rust-fs-xfs) library (crate `rust-fs-xfs`) and the [WinFsp](https://winfsp.dev/) FUSE-equivalent for Windows.
 
-XFS is the on-disk format used for `system.img`, `vendor.img`, `product.img` on Android 10+, and increasingly for ChromeOS containers and embedded immutable-OS images. This driver lets Windows users browse those images natively as drive letters.
+XFS is a journalling filesystem used mainly on Linux. This driver lets Windows users browse XFS disks and disk images as drive letters.
 
 Scope:
 
 1. **Auto-mount service** — plug an XFS-bearing SD card or USB stick into Windows and the `XfsWatcher` service mounts it on a free drive letter in the active console session. Detach and it unmounts cleanly.
 2. **Right-click verb** — "Mount as xfs" on `.img` files in Explorer for offline disk images.
 3. **CLI browser** — open an XFS image or raw device; list/read files without mounting. Cross-platform (macOS/Linux work too — handy for testing).
-4. **Read-write overlay** — XFS is read-only by format, but the driver fakes a writable volume via an in-memory overlay layer. Stage edits, then either discard them, archive them to a JSON sidecar, or commit them by rebuilding a new XFS image. See [Read/write semantics](#readwrite-semantics) below.
+4. **Read-write overlay** — this driver never writes to the XFS volume. It presents a writable drive by staging every change in an in-memory overlay layer, then discards the changes or archives them to a JSON sidecar on dismount. See [Read/write semantics](#readwrite-semantics) below.
 5. **Setup.exe** — bundles WinFsp via a Burn bootstrapper, so end users only run one installer.
 
 The library lives in the [rust-fs-xfs](https://github.com/antimatter-studios/rust-fs-xfs) project (crate `rust-fs-xfs`), path-depended at `../rust-fs-xfs/`; this crate is the distribution unit.
@@ -26,10 +26,10 @@ Currently in development; first release pending.
 - [x] MBR/GPT partition parsing (via the skeleton's `partition` module)
 - [x] `--part N` mounts a partition slice via WinFsp's `FileSystemContext`
 - [x] Win32 raw-device support (`\\.\X:`, `\\.\PhysicalDriveN`, `\\?\STORAGE#Disk#...`) with sector-aligned reads for 4Kn / advanced-format drives
-- [x] **WinFsp read-only mount** — full `FileSystemContext` impl reading every XFS feature the underlying library supports (LZ4/LZMA/DEFLATE compression, compacted-2B index, ztailpacking, fragments, big_pcluster, xattrs, ACLs, symlinks)
+- [x] **WinFsp read-only mount** — `FileSystemContext` impl over the `rust-fs-xfs` reader; see [What the driver can read](#what-the-driver-can-read)
 - [x] **WinFsp read-write mount** via in-memory overlay layer — `create`/`write`/`set_file_size`/`overwrite`/`rename`/`set_delete` all wired; reads consult the overlay first then fall through to the XFS underlay
-- [x] Three dismount policies: `--scratch-discard` (default), `--scratch-sidecar PATH` (JSON dump of changes), `--scratch-rebuild PATH` (re-mkfs the merged tree)
-- [x] **`XfsWatcher` SCM service** — subscribes to disk-class arrivals (`GUID_DEVINTERFACE_DISK`), walks the partition table, probes each partition for the XFS superblock magic at offset 1024, and asks WinFsp.Launcher to spawn a per-partition mount in the active console session
+- [x] Two dismount policies: `--scratch-discard` (default) and `--scratch-sidecar PATH` (JSON dump of changes; needs the `overlay-sidecar` build feature)
+- [x] **`XfsWatcher` SCM service** — subscribes to disk-class arrivals (`GUID_DEVINTERFACE_DISK`), walks the partition table, probes each partition for the XFS superblock magic (`XFSB`, at offset 0), and asks WinFsp.Launcher to spawn a per-partition mount in the active console session
 - [x] **Right-click .img → Mount as xfs** verb registered under `HKCR\SystemFileAssociations\.img`
 - [x] **MSI + Burn bundle** that auto-installs WinFsp if missing
 - [x] **x64 + arm64 Setup.exe** built per release tag by GH Actions (`.github/workflows/release.yml`)
@@ -43,9 +43,8 @@ Not yet shipped:
 
 Out of scope (intentionally):
 
-- **Mutating XFS images in place.** XFS is read-only by format spec — there is no journal, no allocator, no rewrite path. The "writable mount" is a UI fiction backed by an in-memory overlay; persistence options are documented below.
+- **Mutating XFS volumes in place.** This driver opens every volume read-only and never writes to it. The "writable mount" is a UI fiction backed by an in-memory overlay; persistence options are documented below.
 - **Code-signing certificate** — the per-year cost isn't justified for an unsponsored side project. Setup.exe will continue to trip SmartScreen on first download until that changes.
-- **Verified-boot / dm-verity hash trees** — adjacent concern, sits above the XFS layer; use `verity` tools alongside.
 
 ## Install (end users)
 
@@ -66,7 +65,7 @@ Plug in an XFS-bearing SD card or USB stick: nothing else needed. The service pi
 CLI (works on any host — macOS/Linux for browsing; Windows for browsing + mounting):
 
 ```
-xfs info  <image>                        # superblock fields, block size, root NID
+xfs info  <image>                        # superblock fields: version, sizes, root inode, label
 xfs ls    <image> [path]                 # directory listing (default: /)
 xfs cat   <image> <path>                 # print file contents to stdout
 ```
@@ -78,7 +77,6 @@ xfs mount <image> --drive X:                                   # read-write over
 xfs mount <image> --drive X: --ro                              # read-only (rejects writes)
 xfs mount <whole-disk.img> --drive X: --part 1                 # mount partition 1
 xfs mount <image> --drive X: --scratch-sidecar changes.json    # archive writes on dismount
-xfs mount <image> --drive X: --scratch-rebuild new.img         # commit writes by re-mkfs
 ```
 
 Then browse `X:` in Explorer, or `Get-ChildItem X:\`, etc. Ctrl-C to unmount.
@@ -91,18 +89,17 @@ xfs watch                                  # foreground; logs each arrival
 
 ### Read/write semantics
 
-XFS is **read-only by format design** — the on-disk format has no journal, no allocator, and no rewrite path. The driver presents a writable volume to Windows by capturing every write in an **in-memory overlay layer**; reads consult the overlay first and fall through to the XFS underlay only on miss.
+**This driver never writes to the XFS volume.** XFS itself is a read-write filesystem; the limit is this driver's. It presents a writable volume to Windows by capturing every write in an **in-memory overlay layer**; reads consult the overlay first and fall through to the XFS underlay only on miss.
 
-Three dismount policies decide what happens to the staged writes:
+Two dismount policies decide what happens to the staged writes, and `--ro` refuses writes altogether:
 
 | Flag | What it does | When to use |
 |---|---|---|
 | `--scratch-discard` (default) | Overlay is dropped. The image on disk is unchanged. | Read-only browsing of an image you don't want to modify |
-| `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount | Audit what was edited; replay later |
-| `--scratch-rebuild <PATH>` | Walk the merged tree (overlay + underlay), emit a new XFS image at `<PATH>` via the bundled `mkfs_xfs` library function | Commit changes to a new image |
+| `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount. Needs a build with the [`overlay-sidecar` feature](#optional-sidecar-feature); without it, as in the released installers, dismount reports an error and the changes are lost | Audit what was edited; replay later |
 | `--ro` | Reject all writes at the WinFsp callback layer with `STATUS_MEDIA_WRITE_PROTECTED` | Force read-only even on the "default" R/W mount |
 
-**Caveat: the overlay is in-memory.** Large writes can OOM. There is no streaming-to-disk overflow path. If you intend to write multi-GB into a mounted volume, use `--scratch-rebuild` and ensure host RAM is proportional to the changes.
+**Caveat: the overlay is in-memory.** Large writes can OOM. There is no streaming-to-disk overflow path, and no option writes the changes into an XFS volume or a new image. Do not use a mounted volume for multi-GB writes, or for changes you need to keep as files.
 
 The right-click verb invokes [`installer/Mount-Xfs.ps1`](./installer/Mount-Xfs.ps1) which takes a `-ReadOnly` switch. To force the verb itself read-only, edit `HKCR\SystemFileAssociations\.img\shell\MountAsXfs\command` to add `-ReadOnly` to the script invocation.
 
@@ -110,22 +107,29 @@ To force every auto-mount through `XfsWatcher` to be read-only, edit `HKLM\SOFTW
 
 ### What the driver can read
 
-Every XFS feature emitted by `mkfs.xfs` 1.9 + AOSP build systems:
-- Compact (32-byte) and extended (64-byte) inodes
-- `FLAT_PLAIN`, `FLAT_INLINE` (tail-packed), `ChunkBased` (with sparse holes), `Compression` layouts
-- Codecs: **LZ4**, **LZMA** (raw LZMA1), **DEFLATE** (raw, no zlib wrapper)
-- Index formats: legacy/uncompacted (8-byte entries) and compacted-2B (bitstream)
-- Optimizations: `BIG_PCLUSTER_1/2`, `FRAGMENT_PCLUSTER` (cross-file packed-tail), `INTERLACED_PCLUSTER` (rotate-and-paste PLAIN), `INLINE_PCLUSTER` (ztailpacking), `HEAD2` separate-codec dispatch, `COMPR_CFGS` blob (LZMA dict_size etc.)
-- Inline xattrs, shared (block-area) xattrs, custom xattr prefix dictionary
-- POSIX ACLs (access + default)
-- Symbolic links (with loop protection at MAXSYMLINKS=40), special files (chrdev, blkdev, fifo, socket), hardlinks
-- Multi-device images (primary + extra-devices via `device_id` routing)
+What `rust-fs-xfs` 0.12 reads from an XFS volume:
 
-See the [rust-fs-xfs README](https://github.com/antimatter-studios/rust-fs-xfs/blob/main/README.md) for the full feature matrix and limitations.
+- On-disk versions v5 and v4; on v5, metadata checksums (CRC32C) and block identities are checked
+- Inode versions 1, 2 and 3, including `bigtime` timestamps and 64-bit extent counts
+- Files stored as inline extent lists or a block-map B+tree; holes and unwritten extents read as zeros
+- Directories in short, block, leaf and node form
+- Symbolic links, stored inline or in remote blocks
+- Volumes made with `finobt`, `rmapbt`, `reflink`, `inobtcnt`, `ftype`, sparse inodes, a metadata UUID, parent pointers or exchange-range
+- A volume with a dirty log: the log is replayed in memory, and the device is not written
+
+The library also reads extended attributes and POSIX ACLs, but this driver does not expose them to Windows. A mounted symbolic link is shown as a link, and Windows cannot follow it.
+
+What is refused, with an error:
+
+- A volume whose log is on a separate device
+- A volume marked as needing repair, or with an incompatible feature the library does not know, such as the metadata directory tree (`metadir`)
+- The data of a file on a realtime device; the rest of that volume still reads
+
+See the [rust-fs-xfs README](https://github.com/antimatter-studios/rust-fs-xfs/blob/main/README.md) for the full feature matrix. Its write support is not used here.
 
 ### Performance
 
-The library uses an LRU cache (default 256 entries ≈ 64 MiB) of decompressed pclusters; sequential reads of a multi-pcluster compressed file see roughly 8× speedup from cache hits. Cache is per-`Filesystem` instance, so each mount has its own. Memory-constrained hosts can opt out via the library API.
+The library caches 512 filesystem blocks per mount by default, which is 2 MiB at the usual 4 KiB block size. The cache is sized for metadata: it saves re-reading the same B+tree and directory blocks for every path.
 
 ## The skeleton split
 
@@ -228,9 +232,9 @@ This requires WinFsp installed and runs only on Windows. (The `--ignored` test c
 
 ## Known limitations
 
-- **XFS is read-only by format**. The "writable mount" is an in-memory overlay; persistence requires explicit `--scratch-sidecar` or `--scratch-rebuild` on dismount.
-- **Overlay is in-memory**. Large writes (multi-GB) can OOM. Use `--scratch-rebuild` and provision RAM accordingly.
-- **No multi-device WRITER**. The `rust-fs-xfs` library reads multi-device images correctly, but the bundled `mkfs_xfs` doesn't emit them yet (upstream `mkfs.xfs --blobdev` is broken in 1.9 — we're waiting on the fix to validate against an oracle).
+- **This driver never writes to the XFS volume**. The "writable mount" is an in-memory overlay, and the only way to keep a record of the changes is `--scratch-sidecar`.
+- **Overlay is in-memory**. Large writes (multi-GB) can OOM.
+- **One device per mount**. A volume with an external log is refused, and files on a realtime device cannot be read.
 - **Right-click verb caveat**: opening an `.img` containing multiple partitions via "Mount as xfs" mounts only the first detected XFS partition. Use the CLI with `--part N` for partition selection.
 - **Windows runtime testing pending**: development happens on macOS where the cross-platform paths are exercised. The actual WinFsp-on-Windows mount path is compile-clean but hasn't been smoke-tested on a real Windows host yet. Contributors with a WinFsp-equipped Windows 11 box welcomed.
 
@@ -240,8 +244,8 @@ GPL-3.0-or-later — inherited from the WinFsp Rust bindings link line. The CLI 
 
 The underlying [rust-fs-xfs](https://github.com/antimatter-studios/rust-fs-xfs) library (crate `rust-fs-xfs`) is **MIT** — one-way compatible (MIT flows cleanly into GPL-3 distributions). All transitive dependencies are permissive (MIT / Apache-2 / BSD / Zlib / 0BSD); no GPL/LGPL pulled in. A pre-distribution IP audit confirms the cleanroom posture.
 
-External tools (`mkfs.xfs`, `fsck.xfs`, `dump.xfs`) are invoked at arm's length via subprocess from `#[ignore]`-gated integration tests in the library only — never linked, never source-copied.
+`mkfs.xfs` is run as a separate program to build the test images (`scripts/build-fixtures.sh`) — never linked, never source-copied.
 
 ## Acknowledgements
 
-XFS originally developed by Huawei (~2018, upstreamed Linux 5.4). Format documentation maintained by the XFS upstream project at [xfs.docs.kernel.org](https://xfs.docs.kernel.org/). WinFsp by [Bill Zissimopoulos](https://winfsp.dev/). Sister project [ext4-win-driver](https://github.com/antimatter-studios/ext4-win-driver) was the first consumer of the `winfsp-fs-skeleton` and inspired this driver's structure.
+XFS was created at Silicon Graphics; its Linux documentation is at [docs.kernel.org](https://docs.kernel.org/filesystems/xfs/index.html). WinFsp by [Bill Zissimopoulos](https://winfsp.dev/). Sister project [ext4-win-driver](https://github.com/antimatter-studios/ext4-win-driver) was the first consumer of the `winfsp-fs-skeleton` and inspired this driver's structure.
