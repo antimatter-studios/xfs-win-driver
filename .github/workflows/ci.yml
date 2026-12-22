@@ -129,26 +129,16 @@ jobs:
         # intuition, and it is wrong: cargo needs the manifest to exist,
         # not the code to compile.
 
+      # The family's one installer: the newest chore, checked against its
+      # release's own checksums. It keeps a copy for an outage of the release
+      # host from the rust-fs-core release after v0.7.1 on (#38).
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+
       - name: check out sibling repos
         # The family repos are siblings, not submodules; the refs live
         # in chores.yml so this reads them from there rather than
-        # restating them. chore itself is fetched at a pinned version —
-        # an unpinned installer would make this workflow depend on
-        # whatever chore shipped that morning, which is the opposite of
-        # what pinning the siblings is for.
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "$(uname -s)-$(uname -m)" in
-            Linux-x86_64)   asset="chore-0.9.0-linux-x86_64.tar.gz" ;;
-            Linux-aarch64)  asset="chore-0.9.0-linux-arm64.tar.gz" ;;
-            Darwin-arm64)   asset="chore-0.9.0-darwin-arm64.tar.gz" ;;
-            Darwin-x86_64)  asset="chore-0.9.0-darwin-x86_64.tar.gz" ;;
-            *) echo "no chore build for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
-          esac
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "https://github.com/antimatter-studios/chore/releases/download/v0.9.0/$asset" \
-            | sudo tar xz -C /usr/local/bin chore
-          chore siblings
+        # restating them.
+        run: chore siblings
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -187,18 +177,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+
       - name: check out sibling repos
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "$(uname -s)-$(uname -m)" in
-            Linux-x86_64)   asset="chore-0.9.0-linux-x86_64.tar.gz" ;;
-            Linux-aarch64)  asset="chore-0.9.0-linux-arm64.tar.gz" ;;
-            *) echo "unexpected runner $(uname -s)-$(uname -m)" >&2; exit 1 ;;
-          esac
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "https://github.com/antimatter-studios/chore/releases/download/v0.9.0/$asset" \
-            | sudo tar xz -C /usr/local/bin chore
-          chore siblings
+        run: chore siblings
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
