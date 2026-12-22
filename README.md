@@ -96,7 +96,7 @@ Two dismount policies decide what happens to the staged writes, and `--ro` refus
 | Flag | What it does | When to use |
 |---|---|---|
 | `--scratch-discard` (default) | Overlay is dropped. The image on disk is unchanged. | Read-only browsing of an image you don't want to modify |
-| `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount. Needs a build with the [`overlay-sidecar` feature](#optional-sidecar-feature); without it, as in the released installers, dismount reports an error and the changes are lost | Audit what was edited; replay later |
+| `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount. The released installers have it; a build without the [`overlay-sidecar` feature](#optional-sidecar-feature) refuses the option | Audit what was edited; replay later |
 | `--ro` | Reject all writes at the WinFsp callback layer with `STATUS_MEDIA_WRITE_PROTECTED` | Force read-only even on the "default" R/W mount |
 
 **Caveat: the overlay is in-memory.** Large writes can OOM. There is no streaming-to-disk overflow path, and no option writes the changes into an XFS volume or a new image. Do not use a mounted volume for multi-GB writes, or for changes you need to keep as files.
@@ -192,7 +192,7 @@ The release profile statically links the C runtime via [`.cargo/config.toml`](./
 cargo build --release --features mount,overlay-sidecar
 ```
 
-The `overlay-sidecar` feature pulls `serde` + `serde_json` and enables `--scratch-sidecar PATH` to serialize the overlay state on dismount. Without the feature, `--scratch-sidecar` errors clearly. Default is **off** to keep the binary small.
+The `overlay-sidecar` feature pulls `serde` + `serde_json` and enables `--scratch-sidecar PATH` to serialize the overlay state on dismount. The released installers are built with it. It is off by default in a source build, to keep the binary small; without it, `--scratch-sidecar` is refused before anything is mounted.
 
 ### WinFsp build prerequisites
 
