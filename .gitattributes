@@ -5,3 +5,7 @@
 # encoding filter, which depends on libiconv knowing the "UTF-8-BOM"
 # alias (macOS's libiconv does not).
 *.ps1 text eol=crlf
+
+# Bash scripts keep LF: the release runs scripts/submit-winget.sh from a
+# Windows checkout.
+*.sh text eol=lf
