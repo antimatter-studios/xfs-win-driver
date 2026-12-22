@@ -176,6 +176,10 @@ jobs:
       # feature, which the runs above leave off.
       - name: The sidecar is not the disk
         run: cargo test --locked --no-default-features --features overlay-sidecar --test sidecar_is_the_disk
+      # Nor does one that becomes a link to the image during the mount cost
+      # the image (#53). The library's own tests run here with the feature on.
+      - name: The dismount does not write through a link
+        run: cargo test --locked --no-default-features --features overlay-sidecar --lib --test sidecar_becomes_a_link
 
   # Real XFS filesystems, made by mkfs.xfs and populated by the kernel.
   #
@@ -386,6 +390,12 @@ jobs:
       - name: The sidecar is not the disk
         shell: pwsh
         run: cargo test --locked --no-default-features --features overlay-sidecar --target x86_64-pc-windows-gnullvm --test sidecar_is_the_disk
+
+      # Replacing a link, and a file that the mount still has open, is
+      # Windows' own behaviour (#53).
+      - name: The dismount does not write through a link
+        shell: pwsh
+        run: cargo test --locked --no-default-features --features overlay-sidecar --target x86_64-pc-windows-gnullvm --lib --test sidecar_becomes_a_link
 
   # THE MATRIX lives in matrix.yml, so the release can run the same matrix
   # against the driver its installer installs (#7). Here it runs against a
