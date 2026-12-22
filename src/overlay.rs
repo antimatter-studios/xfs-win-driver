@@ -1,8 +1,7 @@
 //! In-memory read-write overlay for the read-only XFS mount.
 //!
-//! XFS is fundamentally read-only at the format level — the on-disk
-//! image carries no journal, no allocation bitmap, no free-space
-//! bookkeeping. To present a writable Windows volume on top of an XFS
+//! XFS is a read-write format, but this driver never writes to the
+//! volume. To present a writable Windows volume on top of an XFS
 //! image, the WinFsp adapter consults this `Overlay` BEFORE every read
 //! and stages every mutation INTO it. The underlay (`fs_xfs::Filesystem`)
 //! is never touched.
@@ -222,8 +221,8 @@ impl Overlay {
         recreate_hidden_ancestors(&mut map, &key);
         let mtime = now_seconds();
         match map.get(&key) {
-            // Brand-new file: stay Created so the rebuild path emits it
-            // as a fresh inode rather than carrying over an underlay one.
+            // Brand-new file: stay Created so the sidecar records it
+            // as new rather than as a change to an underlay file.
             Some(OverlayEntry::Created { .. }) => {
                 map.insert(
                     key,
@@ -298,7 +297,7 @@ impl Overlay {
     /// if the underlay has an entry at this path. If the entry was a
     /// purely-overlay creation, the tombstone is functionally equivalent
     /// to dropping it — but we keep the explicit `Deleted` form so the
-    /// dismount-rebuild path can distinguish "user deleted underlay file"
+    /// sidecar can distinguish "user deleted underlay file"
     /// from "user never created this." Whatever was staged beneath the path
     /// goes with it.
     pub fn delete(&self, path: &str) {
@@ -443,7 +442,7 @@ impl Overlay {
 
     /// Take a snapshot of every overlay entry as `(path, entry)` pairs,
     /// sorted by path. Used by the dismount-sidecar policy to serialise
-    /// overlay state and by the rebuild path to walk the merged tree.
+    /// overlay state.
     pub fn snapshot(&self) -> Vec<(String, OverlayEntry)> {
         let map = self.entries.read().expect("overlay lock poisoned");
         map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()

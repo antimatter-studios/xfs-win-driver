@@ -98,10 +98,10 @@ enum Cmd {
         scratch_sidecar: Option<PathBuf>,
         // NO --scratch-rebuild. The sibling erofs driver has one: it
         // serialises the overlay into a fresh image via that reader's
-        // mkfs. rust-fs-xfs has no mkfs module, so there is nothing to
-        // build an image with, and a flag that always fails is worse
-        // than a flag that is absent -- it appears in --help as though
-        // it might work.
+        // mkfs. rust-fs-xfs's mkfs makes an empty volume, and nothing
+        // here fills one with the merged tree (see `DismountPolicy`).
+        // A flag that always fails is worse than a flag that is absent
+        // -- it appears in --help as though it might work.
     },
 }
 

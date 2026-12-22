@@ -8,7 +8,7 @@ edition = "2021"
 # but to keep the distribution unit single-licensed we declare GPL-3.0
 # here. Our own `rust-fs-xfs` library remains MIT — one-way compatible.
 license = "GPL-3.0-or-later"
-description = "Read-only XFS (Enhanced Read-Only File System) driver for Windows, built on WinFsp."
+description = "Driver for XFS volumes on Windows, built on WinFsp. It never writes to the volume."
 repository = "https://github.com/antimatter-studios/xfs-win-driver"
 
 [[bin]]
