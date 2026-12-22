@@ -166,6 +166,10 @@ jobs:
       - run: cargo check --locked --no-default-features
       - run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
       - run: cargo test --locked --no-default-features
+      # A sidecar that is the mounted disk is refused (#50). It needs the
+      # feature, which the runs above leave off.
+      - name: The sidecar is not the disk
+        run: cargo test --locked --no-default-features --features overlay-sidecar --test sidecar_is_the_disk
 
   # Real XFS filesystems, made by mkfs.xfs and populated by the kernel.
   #
@@ -370,6 +374,12 @@ jobs:
       - name: cargo check --features mount,service
         shell: pwsh
         run: cargo check --locked --features mount,service --target x86_64-pc-windows-gnullvm
+
+      # File identity is Windows' own here: case, `\\?\` paths, drive letters
+      # and devices exist on no other runner (#50).
+      - name: The sidecar is not the disk
+        shell: pwsh
+        run: cargo test --locked --no-default-features --features overlay-sidecar --target x86_64-pc-windows-gnullvm --test sidecar_is_the_disk
 
   # THE MATRIX lives in matrix.yml, so the release can run the same matrix
   # against the driver its installer installs (#7). Here it runs against a
