@@ -18,7 +18,7 @@
       Name="xfs-win-driver"
       Manufacturer="Chris Thomas"
       Version="$(var.Version)"
-      UpgradeCode="10e72b63-3bd8-430c-8998-4ec40db7646e"
+      UpgradeCode="b0f5f574-7516-4040-8e87-9bacb2596e80"
       Scope="perMachine"
       Compressed="yes"
       InstallerVersion="500">

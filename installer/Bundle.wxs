@@ -24,7 +24,7 @@
       Name="xfs-win-driver"
       Manufacturer="Chris Thomas"
       Version="$(var.Version)"
-      UpgradeCode="e9306668-8966-4595-87e9-eafbf47e395e"
+      UpgradeCode="bc3a2672-17f2-4b15-84b4-55d20602faa1"
       AboutUrl="https://github.com/antimatter-studios/xfs-win-driver"
       HelpUrl="https://winfsp.dev/">
 
