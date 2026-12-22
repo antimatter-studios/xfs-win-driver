@@ -182,7 +182,7 @@ impl Mount {
         Ok(Self {
             fs,
             image: image.to_path_buf(),
-            overlay: Arc::new(Overlay::new()),
+            overlay: Arc::new(Overlay::over(image)),
             dismount_policy: DismountPolicy::default(),
             write_mode: WriteMode::default(),
         })
@@ -224,7 +224,7 @@ impl Mount {
         Ok(Self {
             fs,
             image: image.to_path_buf(),
-            overlay: Arc::new(Overlay::new()),
+            overlay: Arc::new(Overlay::over(image)),
             dismount_policy: DismountPolicy::default(),
             write_mode: WriteMode::default(),
         })
@@ -487,8 +487,9 @@ fn write_sidecar(overlay: &Overlay, path: &Path) -> Result<()> {
     let snap = overlay.snapshot();
     let json =
         serde_json::to_vec_pretty(&snap).map_err(|e| anyhow!("serialise overlay snapshot: {e}"))?;
-    // The path may have become a link to the image since it was checked.
-    replace_file(path, &json).with_context(|| {
+    // Since it was checked, the path may have become a link to the image, or
+    // its directory a link to the image's.
+    replace_file(path, &json, overlay.image()).with_context(|| {
         format!(
             "write overlay sidecar to {}; the staged changes were not saved",
             path.display()

@@ -62,14 +62,14 @@ pub fn refuse_the_disk(disk: &Path, sidecar: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn is_device(path: &Path) -> bool {
+pub(crate) fn is_device(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|found| !found.is_file())
 }
 
 /// `\\.\PhysicalDrive1`, `\\.\X:` or `\\?\Volume{...}`: a device namespace
 /// path with nothing after the device. `\\.\C:\disk.img` is a file.
 #[cfg(windows)]
-fn is_device(path: &Path) -> bool {
+pub(crate) fn is_device(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('/', "\\");
     text.strip_prefix(r"\\.\")
         .or_else(|| text.strip_prefix(r"\\?\"))
