@@ -1,5 +1,6 @@
 //! A `--scratch-sidecar` path that becomes a link to the image while the
-//! volume is mounted does not cost the image (#53).
+//! volume is mounted does not cost the image (#53), and nor does one whose
+//! directory becomes a link to the image's directory (#59).
 //!
 //! The path is checked before the mount and written at the dismount, which
 //! can be hours later. No check made before the mount can see what it is by
@@ -26,6 +27,7 @@ const EARLIER: &[u8] = b"an earlier sidecar";
 
 struct Mounted {
     dir: tempfile::TempDir,
+    sidecar: PathBuf,
     image: (u64, u64),
     mount: Mount,
 }
@@ -34,9 +36,20 @@ impl Mounted {
     /// Mount `disk.img` with `changes.json` as its sidecar, which does not
     /// exist yet, and stage a change.
     fn new() -> Self {
+        Self::with_sidecar(Path::new("changes.json"))
+    }
+
+    /// The same with `out/<name>` as the sidecar, `out` being an ordinary
+    /// empty directory beside the image.
+    fn with_sidecar_in_out(name: &str) -> Self {
+        Self::with_sidecar(&Path::new("out").join(name))
+    }
+
+    fn with_sidecar(relative: &Path) -> Self {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let disk = dir.path().join("disk.img");
-        let sidecar = dir.path().join("changes.json");
+        let sidecar = dir.path().join(relative);
+        fs::create_dir_all(sidecar.parent().expect("its directory")).expect("create it");
         File::create(&disk)
             .and_then(|file| file.set_len(fs_xfs::mkfs::MIN_DEVICE_BYTES))
             .expect("create the image");
@@ -46,13 +59,14 @@ impl Mounted {
         refuse_the_disk(&disk, &sidecar).expect("the check before the mount accepts the sidecar");
         let mount = Mount::open_direct(&disk)
             .expect("open the image")
-            .with_dismount_policy(DismountPolicy::Sidecar(sidecar));
+            .with_dismount_policy(DismountPolicy::Sidecar(sidecar.clone()));
         mount
             .overlay
             .create_file("/staged.txt", b"staged".to_vec(), 0o100644);
         Self {
             image: fingerprint(&disk),
             dir,
+            sidecar,
             mount,
         }
     }
@@ -62,7 +76,11 @@ impl Mounted {
     }
 
     fn sidecar(&self) -> PathBuf {
-        self.dir.path().join("changes.json")
+        self.sidecar.clone()
+    }
+
+    fn out(&self) -> PathBuf {
+        self.dir.path().join("out")
     }
 
     /// Dismount. The image keeps its bytes, nothing extra is left beside it,
@@ -76,7 +94,7 @@ impl Mounted {
         for entry in fs::read_dir(self.dir.path()).expect("list the directory") {
             let name = entry.expect("a directory entry").file_name();
             assert!(
-                name == "disk.img" || name == "changes.json",
+                name == "disk.img" || name == "changes.json" || name == "out",
                 "the dismount left {name:?} behind"
             );
         }
@@ -169,4 +187,72 @@ fn an_ordinary_sidecar_is_saved_and_one_that_cannot_be_is_an_error() {
     m.dismount()
         .expect_err("a sidecar that was not saved is reported");
     assert!(m.sidecar().is_dir(), "the dismount removed the directory");
+}
+
+/// `out` becomes a link to the image's directory, so that the sidecar path
+/// names the image itself and not a link to it.
+fn directory_becomes_a_link(link: fn(&Path, &Path)) {
+    let m = Mounted::with_sidecar_in_out("disk.img");
+    fs::remove_dir(m.out()).expect("remove the empty directory");
+    link(m.dir.path(), &m.out());
+    let error = m
+        .dismount()
+        .expect_err("saving there would replace the image");
+    let error = format!("{error:#}");
+    assert!(error.contains("were not saved"), "{error}");
+}
+
+#[test]
+fn a_sidecar_directory_that_becomes_a_symlink_to_the_images_directory() {
+    directory_becomes_a_link(symlink_dir);
+}
+
+/// A junction needs no administrator.
+#[cfg(windows)]
+#[test]
+fn a_sidecar_directory_that_becomes_a_junction_to_the_images_directory() {
+    directory_becomes_a_link(junction);
+}
+
+/// Only the image is refused. Through the same link, another name is saved,
+/// and so is a name that is a hard link to the image, which keeps its own.
+fn other_names_through_the_link_are_saved(link: fn(&Path, &Path)) {
+    let m = Mounted::with_sidecar_in_out("changes.json");
+    m.dismount().expect("save in an ordinary directory");
+    fs::remove_dir_all(m.out()).expect("remove the directory");
+    link(m.dir.path(), &m.out());
+    m.dismount().expect("save a new file beside the image");
+    fs::remove_file(m.sidecar()).expect("remove the sidecar");
+    fs::hard_link(m.disk(), m.sidecar()).expect("make a hard link");
+    m.dismount().expect("replace the hard link");
+}
+
+#[test]
+fn a_sidecar_that_is_not_the_image_is_saved_through_a_directory_symlink() {
+    other_names_through_the_link_are_saved(symlink_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sidecar_that_is_not_the_image_is_saved_through_a_junction() {
+    other_names_through_the_link_are_saved(junction);
+}
+
+fn symlink_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("make a symlink");
+    // Needs an administrator, as a CI runner is, or developer mode.
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).expect("make a symlink");
+}
+
+#[cfg(windows)]
+fn junction(target: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("run mklink");
+    assert!(made.status.success(), "mklink /J failed: {made:?}");
 }
