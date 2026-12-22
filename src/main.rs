@@ -29,7 +29,7 @@ impl FsBackend for XfsBackend {
 #[derive(Parser)]
 #[command(
     name = "xfs",
-    about = "Browse and (eventually) mount XFS volumes on Windows"
+    about = "Browse XFS volumes and mount them as drive letters on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -44,7 +44,7 @@ struct ImgArg {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Print volume info (block size, root NID, volume name).
+    /// Print volume info (version, sizes, root inode, volume name).
     Info(ImgArg),
     /// List directory entries at PATH (default `/`).
     Ls {
