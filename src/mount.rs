@@ -30,6 +30,8 @@ use winfsp_fs_skeleton::device::{BlockSource, FileSource};
 use winfsp_fs_skeleton::partition;
 
 use crate::overlay::{Overlay, OverlayEntry, OverlayLookup};
+#[cfg(feature = "overlay-sidecar")]
+use crate::replace_file::replace_file;
 
 /// A `BlockRead` shim that:
 ///   - Forwards every read into a `FileSource` (sector-aligned raw-disk
@@ -490,8 +492,13 @@ fn write_sidecar(overlay: &Overlay, path: &Path) -> Result<()> {
     let snap = overlay.snapshot();
     let json =
         serde_json::to_vec_pretty(&snap).map_err(|e| anyhow!("serialise overlay snapshot: {e}"))?;
-    std::fs::write(path, json)
-        .with_context(|| format!("write overlay sidecar to {}", path.display()))?;
+    // The path may have become a link to the image since it was checked.
+    replace_file(path, &json).with_context(|| {
+        format!(
+            "write overlay sidecar to {}; the staged changes were not saved",
+            path.display()
+        )
+    })?;
     Ok(())
 }
 

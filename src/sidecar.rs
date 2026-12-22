@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// Refuse a sidecar path that is `disk`, or that is a device.
 ///
-/// The dismount truncates whatever the sidecar path names, so this is to be
+/// The dismount replaces whatever is at the sidecar path, so this is to be
 /// called before anything is mounted. Files are compared by identity (volume
 /// and file index on Windows, device and inode elsewhere), so the spelling of
 /// the paths and the links in them do not matter.
