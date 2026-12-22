@@ -188,7 +188,7 @@ The release profile statically links the C runtime via [`.cargo/config.toml`](./
 cargo build --release --features mount,overlay-sidecar
 ```
 
-The `overlay-sidecar` feature pulls `serde` + `serde_json` and enables `--scratch-sidecar PATH` to serialize the overlay state on dismount. Without the feature, `--scratch-sidecar` errors clearly. Default is **off** to keep the binary small.
+The `overlay-sidecar` feature pulls `serde` + `serde_json` and enables `--scratch-sidecar PATH` to serialize the overlay state on dismount. The released installers are built with it. It is off by default in a source build, to keep the binary small; without it, `--scratch-sidecar` is refused before anything is mounted.
 
 ### WinFsp build prerequisites
 
