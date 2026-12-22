@@ -1,6 +1,6 @@
 {
   "_format": "v2",
-  "_doc": "xfs-win-driver matrix (#7). Every scenario runs on an image made by scripts/build-fixtures.sh: xfs-content.img (mkfs.xfs -L DJTEST) or xfs-rmap-deep.img (mkfs.xfs -m rmapbt=1, with trees more than one block deep), each populated by the kernel with the files its comments describe. Host-side scenarios read it with xfs.exe; win-mount-* mount it read-only through WinFsp. Sizes and hashes are of the content that script writes.",
+  "_doc": "xfs-win-driver matrix (#7). Every scenario runs on an image made by scripts/build-fixtures.sh: xfs-content.img (mkfs.xfs -L DJTEST) or xfs-rmap-deep.img (mkfs.xfs -m rmapbt=1, with trees more than one block deep), each populated by the kernel with the files its comments describe. Host-side scenarios read it with xfs.exe; win-mount-* mount it read-only through WinFsp. mount-scratch-sidecar mounts it read-write and checks the sidecar its dismount writes. Sizes and hashes are of the content that script writes.",
   "scenarios": {
     "basic-info-volume": {
       "status": "pending",
@@ -406,6 +406,34 @@
           "from": "/dir",
           "to": "/renamed",
           "drive": "Z"
+        }
+      ]
+    },
+    "mount-scratch-sidecar": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "The --scratch-sidecar dismount policy through a real mount (#48): create, append, delete and mkdir on the drive letter, unmount with Ctrl-C, and the JSON sidecar holds exactly those changes. The ops are this repository's own, in scripts/fs-windows-test-harness/: the harness's Invoke-WithMount kills the mount, and a killed driver never reaches its dismount policy.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "xfs-sidecar-dismount",
+          "drive": "R"
+        },
+        {
+          "op": "ship-to-host",
+          "src": "{vm.workdir}/xfs-sidecar.json",
+          "dest": "{image_dir}/{run_id}/xfs-sidecar.json"
+        },
+        {
+          "op": "xfs-sidecar-verify"
         }
       ]
     }
