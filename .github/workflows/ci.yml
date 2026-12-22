@@ -253,6 +253,13 @@ jobs:
           fi
           echo "no tests skipped"
 
+      # The runs above leave `overlay-sidecar` off. This one writes a real
+      # sidecar at dismount (#44); it fails, not skips, without the fixture.
+      - name: The dismount sidecar, with its feature on
+        env:
+          XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
+        run: cargo test --locked --no-default-features --features overlay-sidecar --test release_has_sidecar
+
   # The half that only exists on Windows, and the reason this file is
   # worth its runtime.
   windows:
