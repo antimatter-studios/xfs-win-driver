@@ -60,8 +60,19 @@ pub enum OverlayEntry {
     /// `STATUS_OBJECT_NAME_NOT_FOUND` even if the underlay still has an
     /// entry at this path.
     Deleted,
-    /// Directory created in the overlay (no underlay counterpart).
-    CreatedDir { mode: u16, mtime: u64 },
+    /// Directory created in the overlay.
+    CreatedDir {
+        mode: u16,
+        mtime: u64,
+        /// Whatever the underlay has beneath this path is gone, because the
+        /// directory took a deleted one's place. False for a directory that
+        /// hides nothing, and then left out of a sidecar.
+        #[cfg_attr(
+            feature = "overlay-sidecar",
+            serde(default, skip_serializing_if = "std::ops::Not::not")
+        )]
+        opaque: bool,
+    },
 }
 
 impl OverlayEntry {
@@ -117,7 +128,8 @@ impl OverlayEntry {
 pub enum OverlayLookup {
     /// The overlay has a positive entry at this path.
     Hit(OverlayEntry),
-    /// The overlay has a tombstone at this path. Callers must NOT fall
+    /// The overlay has a tombstone at this path, or hides everything the
+    /// underlay has beneath one of its parents. Callers must NOT fall
     /// through to the underlay — the path is logically gone.
     Deleted,
     /// No overlay entry. Caller should consult the underlay.
@@ -156,12 +168,20 @@ impl Overlay {
 
     /// Look up `path` in the overlay. The WinFsp adapter calls this
     /// before consulting the underlay on every read-side callback.
+    ///
+    /// A path below a deleted directory is deleted too, and so is one below
+    /// a directory that took a deleted one's place, unless it was created
+    /// there since.
     pub fn lookup(&self, path: &str) -> OverlayLookup {
         let key = normalize_path(path);
         let map = self.entries.read().expect("overlay lock poisoned");
+        if ancestors(&key).any(|a| map.get(a).is_some_and(|e| !e.is_dir())) {
+            return OverlayLookup::Deleted;
+        }
         match map.get(&key) {
             Some(OverlayEntry::Deleted) => OverlayLookup::Deleted,
             Some(entry) => OverlayLookup::Hit(entry.clone()),
+            None if underlay_hidden_above(&map, &key) => OverlayLookup::Deleted,
             None => OverlayLookup::Miss,
         }
     }
@@ -174,11 +194,23 @@ impl Overlay {
     pub fn write_file(&self, path: &str, content: Vec<u8>, mode: u16) {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
+        recreate_hidden_ancestors(&mut map, &key);
         let mtime = now_seconds();
         match map.get(&key) {
             // Brand-new file: stay Created so the rebuild path emits it
             // as a fresh inode rather than carrying over an underlay one.
             Some(OverlayEntry::Created { .. }) => {
+                map.insert(
+                    key,
+                    OverlayEntry::Created {
+                        content,
+                        mode,
+                        mtime,
+                    },
+                );
+            }
+            // Nor is there an underlay file below a deleted directory.
+            None if underlay_hidden_above(&map, &key) => {
                 map.insert(
                     key,
                     OverlayEntry::Created {
@@ -204,10 +236,12 @@ impl Overlay {
     /// Stage `path` as a brand-new file (no underlay counterpart).
     /// Used by the `create` callback. Replaces any existing overlay
     /// entry — a path that was previously Deleted then created again
-    /// becomes Created (the tombstone is lifted).
+    /// becomes Created (the tombstone is lifted). Deleted directories
+    /// above it are created again, without what the underlay has in them.
     pub fn create_file(&self, path: &str, content: Vec<u8>, mode: u16) {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
+        recreate_hidden_ancestors(&mut map, &key);
         map.insert(
             key,
             OverlayEntry::Created {
@@ -218,17 +252,14 @@ impl Overlay {
         );
     }
 
-    /// Stage `path` as a brand-new directory.
+    /// Stage `path` as a brand-new directory. One that takes a deleted
+    /// path's place is opaque: the underlay's files there stay gone.
+    /// Deleted directories above it are created again, as for a file.
     pub fn create_dir(&self, path: &str, mode: u16) {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
-        map.insert(
-            key,
-            OverlayEntry::CreatedDir {
-                mode,
-                mtime: now_seconds(),
-            },
-        );
+        recreate_hidden_ancestors(&mut map, &key);
+        insert_dir(&mut map, &key, mode);
     }
 
     /// Stage `path` as a tombstone. Future reads return NotFound even
@@ -236,10 +267,12 @@ impl Overlay {
     /// purely-overlay creation, the tombstone is functionally equivalent
     /// to dropping it — but we keep the explicit `Deleted` form so the
     /// dismount-rebuild path can distinguish "user deleted underlay file"
-    /// from "user never created this."
+    /// from "user never created this." Whatever was staged beneath the path
+    /// goes with it.
     pub fn delete(&self, path: &str) {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
+        drop_beneath(&mut map, &key);
         map.insert(key, OverlayEntry::Deleted);
     }
 
@@ -261,12 +294,16 @@ impl Overlay {
             return Ok(());
         }
         let mut map = self.entries.write().expect("overlay lock poisoned");
-        let entry = map
+        let mut entry = map
             .get(&from_key)
             .cloned()
             .ok_or("rename: source has no overlay entry; caller must stage source first")?;
         if entry.is_deleted() {
             return Err("rename: source is a tombstone");
+        }
+        recreate_hidden_ancestors(&mut map, &to_key);
+        if let OverlayEntry::CreatedDir { opaque, .. } = &mut entry {
+            *opaque |= underlay_hidden_beneath(&map, &to_key);
         }
         map.insert(to_key, entry);
         map.insert(from_key, OverlayEntry::Deleted);
@@ -281,11 +318,7 @@ impl Overlay {
     pub fn iter_dir(&self, dir: &str) -> Vec<(String, OverlayEntry)> {
         let dir_key = normalize_path(dir);
         let map = self.entries.read().expect("overlay lock poisoned");
-        let prefix = if dir_key == "/" {
-            String::from("/")
-        } else {
-            format!("{dir_key}/")
-        };
+        let prefix = child_prefix(&dir_key);
         let mut out = Vec::new();
         for (k, v) in map.iter() {
             if !k.starts_with(&prefix) {
@@ -313,6 +346,76 @@ impl Overlay {
     pub fn snapshot(&self) -> Vec<(String, OverlayEntry)> {
         let map = self.entries.read().expect("overlay lock poisoned");
         map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+
+/// What every path beneath `key` starts with.
+fn child_prefix(key: &str) -> String {
+    if key == "/" {
+        String::from("/")
+    } else {
+        format!("{key}/")
+    }
+}
+
+/// The directories above `key`, outermost first, without the root.
+fn ancestors(key: &str) -> impl Iterator<Item = &str> {
+    key.match_indices('/')
+        .skip(1)
+        .map(move |(end, _)| &key[..end])
+}
+
+/// Whether an entry above `key` hides whatever the underlay has at `key`.
+fn underlay_hidden_above(map: &BTreeMap<String, OverlayEntry>, key: &str) -> bool {
+    ancestors(key).any(|a| map.get(a).is_some_and(hides_underlay_beneath))
+}
+
+/// Whether whatever the underlay has beneath `key` is hidden.
+fn underlay_hidden_beneath(map: &BTreeMap<String, OverlayEntry>, key: &str) -> bool {
+    map.get(key).is_some_and(hides_underlay_beneath) || underlay_hidden_above(map, key)
+}
+
+/// Only a directory that is not opaque lets the underlay show beneath it: a
+/// deleted path and a file have nothing there.
+fn hides_underlay_beneath(entry: &OverlayEntry) -> bool {
+    !matches!(entry, OverlayEntry::CreatedDir { opaque: false, .. })
+}
+
+/// Drop every entry beneath `key`, but not the one at `key`.
+fn drop_beneath(map: &mut BTreeMap<String, OverlayEntry>, key: &str) {
+    let prefix = child_prefix(key);
+    map.retain(|k, _| k == key || !k.starts_with(&prefix));
+}
+
+/// Put a directory at `key`, opaque if the underlay is hidden beneath it. In
+/// the place of a deleted path or a file it starts empty.
+fn insert_dir(map: &mut BTreeMap<String, OverlayEntry>, key: &str, mode: u16) {
+    let opaque = underlay_hidden_beneath(map, key);
+    if map.get(key).is_some_and(|entry| !entry.is_dir()) {
+        drop_beneath(map, key);
+    }
+    map.insert(
+        key.to_string(),
+        OverlayEntry::CreatedDir {
+            mode,
+            mtime: now_seconds(),
+            opaque,
+        },
+    );
+}
+
+/// Before `key` is created: every directory above it that is deleted, or
+/// that only the hidden underlay has, is created again, so that `key` can be
+/// reached.
+fn recreate_hidden_ancestors(map: &mut BTreeMap<String, OverlayEntry>, key: &str) {
+    for dir in ancestors(key) {
+        let gone = match map.get(dir) {
+            Some(entry) => entry.is_deleted(),
+            None => underlay_hidden_above(map, dir),
+        };
+        if gone {
+            insert_dir(map, dir, 0o040755);
+        }
     }
 }
 
@@ -568,6 +671,7 @@ mod tests {
         let d = OverlayEntry::CreatedDir {
             mode: 0o040755,
             mtime: 7,
+            opaque: false,
         };
         assert!(d.is_dir());
         assert_eq!(d.content(), None);

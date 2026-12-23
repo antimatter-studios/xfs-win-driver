@@ -365,10 +365,9 @@ impl Mount {
     /// destination, and the old path is tombstoned.
     ///
     /// A directory renames as an empty `CreatedDir`, which is a real
-    /// limitation and not an oversight: the children keep resolving at
-    /// their old paths through the underlay, so a renamed directory
-    /// appears empty. Recursive restaging is the fix, and it is not
-    /// written yet.
+    /// limitation and not an oversight: the children are not staged at
+    /// the new path, and are gone from the old one with their directory.
+    /// Recursive restaging is the fix, and it is not written yet (#70).
     ///
     /// This lived inside the `cfg(windows)` WinFsp `rename` callback,
     /// where nothing off Windows could reach it -- so the one operation
