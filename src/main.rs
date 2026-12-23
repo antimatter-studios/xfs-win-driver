@@ -89,9 +89,9 @@ enum Cmd {
         scratch_discard: bool,
         /// Serialise the overlay state to a JSON sidecar at the given
         /// path on dismount. Useful for replay / audit. Requires the
-        /// `overlay-sidecar` Cargo feature; without it the binary
-        /// emits a clear error at unmount time rather than silently
-        /// dropping the data.
+        /// `overlay-sidecar` Cargo feature, which the released
+        /// installers have; a build without it refuses the option
+        /// before anything is mounted.
         #[arg(long)]
         scratch_sidecar: Option<PathBuf>,
         // NO --scratch-rebuild. The sibling erofs driver has one: it
@@ -222,6 +222,14 @@ fn cmd_mount(
     _scratch_discard: bool,
     scratch_sidecar: Option<PathBuf>,
 ) -> Result<()> {
+    // Refused here and not at dismount: by then the overlay holds the
+    // user's changes, and there is nowhere to put them (#44).
+    if scratch_sidecar.is_some() && !cfg!(feature = "overlay-sidecar") {
+        return Err(anyhow!(
+            "--scratch-sidecar needs a build with the `overlay-sidecar` feature, \
+             and this one does not have it; nothing was mounted"
+        ));
+    }
     let path = PathBuf::from(disk);
     let policy = if let Some(p) = scratch_sidecar {
         sidecar::refuse_the_disk(&path, &p)?;
