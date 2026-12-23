@@ -183,6 +183,38 @@ fn rename_onto_an_existing_name_needs_permission() {
     );
 }
 
+/// A directory is never replaced, whatever is renamed onto it and whether or
+/// not it holds anything: it would take what is in it along (#75). The
+/// refusal stages nothing.
+#[test]
+fn rename_never_replaces_a_directory() {
+    let mut replaced = Vec::new();
+    for from in [KNOWN_FILE, "/manyentries"] {
+        for to in ["/dir", "/made", "/made-empty"] {
+            // A mount of its own, so one replaced directory does not hide
+            // what happens to the next.
+            let Some((m, _)) = open_fixture() else { return };
+            m.overlay.create_dir("/made", 0o040755);
+            m.overlay
+                .create_file("/made/staged.txt", b"staged".to_vec(), 0o100644);
+            m.overlay.create_dir("/made-empty", 0o040755);
+            let staged = m.overlay.changes_count();
+
+            if m.rename_path(from, to, true).is_ok() {
+                replaced.push(format!("{from} -> {to}"));
+                continue;
+            }
+            assert_eq!(m.overlay.changes_count(), staged, "{from} -> {to}");
+            assert_eq!(m.read_path(to), Err("not a regular file"), "{to}");
+            assert_eq!(m.read_path("/dir/one.txt"), Ok(b"level one".to_vec()));
+            assert_eq!(m.read_path("/made/staged.txt"), Ok(b"staged".to_vec()));
+            assert_eq!(m.read_path(KNOWN_FILE), Ok(KNOWN_BYTES.to_vec()));
+            assert_eq!(m.read_path("/manyentries/entry-1.txt"), Ok(b"e1".to_vec()));
+        }
+    }
+    assert_eq!(replaced, Vec::<String>::new(), "directories were replaced");
+}
+
 /// A tombstoned destination is a free name. Checking the underlay
 /// without consulting the overlay first would see the deleted file and
 /// refuse -- resurrecting a name the caller had already removed.

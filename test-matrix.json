@@ -292,6 +292,54 @@
           "expect_serial": "C3F0-5A18"
         }
       ]
+    },
+    "win-mount-file-onto-directory": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "A file renamed onto a directory that holds files, asking to replace it (#75): refused as NTFS refuses it, with both paths unchanged. Then a file replaces a file, so the mount does take renames.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "win-replace-directory-via-mount",
+          "from": "/pattern.bin",
+          "to": "/dir",
+          "control_from": "/small.txt",
+          "control_to": "/empty.txt",
+          "drive": "Z"
+        }
+      ]
+    },
+    "win-mount-directory-onto-directory": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "A directory of 200 files renamed onto a directory that holds files, asking to replace it (#75): refused as NTFS refuses it, with both paths unchanged. Then a file replaces a file, so the mount does take renames.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "win-replace-directory-via-mount",
+          "from": "/manyentries",
+          "to": "/dir",
+          "control_from": "/small.txt",
+          "control_to": "/empty.txt",
+          "drive": "Z"
+        }
+      ]
     }
   }
 }
