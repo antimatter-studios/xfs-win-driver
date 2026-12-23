@@ -372,6 +372,10 @@ impl Mount {
     /// appears empty. Recursive restaging is the fix, and it is not
     /// written yet.
     ///
+    /// `replace_if_exists` replaces a file, never a directory, not even an
+    /// empty one: Windows refuses that, and replacing one would drop
+    /// everything in it.
+    ///
     /// This lived inside the `cfg(windows)` WinFsp `rename` callback,
     /// where nothing off Windows could reach it -- so the one operation
     /// with real underlay-to-overlay promotion logic was the one
@@ -415,13 +419,19 @@ impl Mount {
         // A tombstone at the destination means it was deleted through
         // the overlay, so the name is free even though the image still
         // has it -- checking the underlay here would resurrect it.
-        let dest_exists = match self.overlay.lookup(to) {
-            OverlayLookup::Hit(OverlayEntry::Deleted) | OverlayLookup::Deleted => false,
-            OverlayLookup::Hit(_) => true,
-            OverlayLookup::Miss => self.fs.lookup_path(to).is_ok(),
+        let (dest_exists, dest_is_dir) = match self.overlay.lookup(to) {
+            OverlayLookup::Hit(OverlayEntry::Deleted) | OverlayLookup::Deleted => (false, false),
+            OverlayLookup::Hit(entry) => (true, entry.is_dir()),
+            OverlayLookup::Miss => match self.fs.lookup_path(to) {
+                Ok(inode) => (true, inode.is_dir()),
+                Err(_) => (false, false),
+            },
         };
         if dest_exists && !replace_if_exists {
             return Err("rename: destination exists");
+        }
+        if dest_is_dir {
+            return Err("rename: destination is a directory");
         }
 
         if is_dir {
@@ -676,8 +686,9 @@ mod winfsp_adapter {
     use std::sync::Mutex;
     use widestring::U16CStr;
     use windows::Win32::Foundation::{
-        STATUS_END_OF_FILE, STATUS_INVALID_DEVICE_REQUEST, STATUS_MEDIA_WRITE_PROTECTED,
-        STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
+        STATUS_ACCESS_DENIED, STATUS_END_OF_FILE, STATUS_INVALID_DEVICE_REQUEST,
+        STATUS_MEDIA_WRITE_PROTECTED, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION,
+        STATUS_OBJECT_NAME_NOT_FOUND,
     };
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
@@ -1457,6 +1468,8 @@ mod winfsp_adapter {
                 .rename_path(&from, &to, replace_if_exists)
                 .map_err(|e| match e {
                     "rename: destination exists" => STATUS_OBJECT_NAME_COLLISION,
+                    // What NTFS answers.
+                    "rename: destination is a directory" => STATUS_ACCESS_DENIED,
                     // Same split `err_to_status` makes: a path problem
                     // reads as not-found, anything else as a device
                     // error. "underlay read error" lands in the second.
