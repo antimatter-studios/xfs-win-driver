@@ -240,6 +240,11 @@ jobs:
       - name: Build the fixture
         run: sudo scripts/build-fixtures.sh .fixtures
 
+      # A damaged image must stop the build that made it, not the Windows
+      # matrix that reads it later (#79).
+      - name: A damaged fixture is refused
+        run: sudo scripts/tests/build-fixtures-refuses-damage.sh
+
       - uses: actions/cache@v4
         with:
           path: |
