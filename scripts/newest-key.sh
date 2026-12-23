@@ -3,6 +3,7 @@
 # newest-key.sh -- the actions/cache key for the newest releases of a toolchain.
 #
 #   newest-key.sh llvm x86_64|aarch64
+#   newest-key.sh winfsp
 #
 # Writes `key=` to $GITHUB_OUTPUT: the versions, so a new release is saved as a
 # new entry. actions/cache never rewrites one. When the release API is down the
@@ -13,7 +14,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
     llvm) tools="llvm-mingw llvm" ;;
-    *) echo "usage: newest-key.sh llvm x86_64|aarch64" >&2; exit 2 ;;
+    winfsp) tools=winfsp ;;
+    *) echo "usage: newest-key.sh llvm x86_64|aarch64 | winfsp" >&2; exit 2 ;;
 esac
 key=
 for tool in $tools; do

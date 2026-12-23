@@ -204,6 +204,26 @@ jobs:
           SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
         run: ./scripts/sign-installers.ps1 -Path 'target/${{ matrix.rust_target }}/release/xfs.exe'
 
+      - name: resolve the newest WinFsp
+        id: newest-winfsp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/newest-key.sh winfsp
+
+      - name: keep the WinFsp MSI for when its host is down
+        uses: actions/cache@v4
+        with:
+          path: installer/redist
+          key: newest-winfsp-msi-${{ steps.newest-winfsp.outputs.key }}
+          restore-keys: newest-winfsp-msi-
+
+      - name: fetch the WinFsp MSI the installer bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-winfsp-msi.sh
+
       - name: add WiX extensions + run installer/build.ps1
         shell: pwsh
         run: |
