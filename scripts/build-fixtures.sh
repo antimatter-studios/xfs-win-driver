@@ -33,7 +33,26 @@ command -v mkfs.xfs >/dev/null || {
   echo "mkfs.xfs not found. Install xfsprogs (Linux); this cannot run on macOS." >&2
   exit 1
 }
+command -v xfs_repair >/dev/null || {
+  echo "xfs_repair not found. Install xfsprogs (Linux): no image is left unchecked." >&2
+  exit 1
+}
 [ "$(id -u)" = 0 ] || { echo "must run as root: the image has to be mounted to populate it" >&2; exit 1; }
+
+# check_image IMAGE: fail, naming IMAGE, unless xfs_repair finds it clean.
+#
+# Every image goes through this once it is unmounted. xfs-content.img once
+# came out with an empty root directory and this script still succeeded, so
+# the first thing to notice was the Windows matrix (#79). Why it was damaged
+# is not known, so a damaged image is reported and never quietly rebuilt.
+check_image() {
+  local report status=0
+  report=$(xfs_repair -n "$1" 2>&1) || status=$?
+  [ "$status" -eq 0 ] && return 0
+  printf '%s\n' "$report" >&2
+  echo "$(basename "$1"): xfs_repair -n exited $status; the image is damaged or could not be checked" >&2
+  exit 1
+}
 
 mkdir -p "$OUT"
 rm -f "$IMG"
@@ -95,6 +114,7 @@ umount "$MNT"
 trap - EXIT
 rmdir "$MNT"
 
+check_image "$IMG"
 echo "built $IMG"
 ls -la "$IMG"
 
@@ -154,6 +174,8 @@ sync
 umount "$MNT"
 trap - EXIT
 rmdir "$MNT"
+
+check_image "$DEEP"
 
 # The image is only worth having if the tree really is two levels deep.
 # xfs_db reads the AG headers the kernel wrote; if no group's rmap tree
