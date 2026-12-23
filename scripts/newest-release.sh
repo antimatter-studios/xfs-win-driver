@@ -3,6 +3,7 @@
 # newest-release.sh -- which release of a tool is the newest, and its SHA-256.
 #
 #   newest-release.sh llvm-mingw|llvm x86_64|aarch64
+#   newest-release.sh winfsp
 #
 # Prints VERSION, NAME, URL and SHA256, separated by tabs. NAME is what the file
 # is kept as: the release's own, but LLVM- for LLVM's clang+llvm-, whose `+` is
@@ -16,7 +17,7 @@
 # verified, which no kept copy excuses.
 set -euo pipefail
 
-usage() { echo "usage: newest-release.sh llvm-mingw|llvm x86_64|aarch64" >&2; exit 2; }
+usage() { echo "usage: newest-release.sh llvm-mingw|llvm x86_64|aarch64 | winfsp" >&2; exit 2; }
 case "${1:-} ${2:-}" in
     "llvm-mingw x86_64" | "llvm-mingw aarch64")
         repo=mstorsjo/llvm-mingw
@@ -25,6 +26,9 @@ case "${1:-} ${2:-}" in
     "llvm x86_64" | "llvm aarch64")
         repo=llvm/llvm-project
         file="^clang[+]llvm-(?<v>[0-9.]+)-$2-pc-windows-msvc[.]tar[.]zst\$" ;;
+    "winfsp ")
+        repo=winfsp/winfsp
+        file="^winfsp-(?<v>[0-9.]+)[.]msi\$" ;;
     *) usage ;;
 esac
 

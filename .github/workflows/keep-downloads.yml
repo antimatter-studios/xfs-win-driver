@@ -1,6 +1,6 @@
-# Keeps a verified copy of the LLVM archives the installers are built with,
-# and of chore for CI, on main, for when GitHub's release storage is down
-# (#38, #89).
+# Keeps a verified copy of the LLVM archives and the WinFsp MSI the installers
+# are built from, and of chore for CI, on main, for when GitHub's release
+# storage is down (#38, #56, #89).
 #
 # release.yml runs on tags, and a run on a tag can read the cache entries saved
 # on main but not those another tag's run saved. GitHub also drops an entry
@@ -16,6 +16,7 @@ on:
     paths:
       - scripts/fetch-llvm.sh
       - scripts/fetch-newest.sh
+      - scripts/fetch-winfsp-msi.sh
       - scripts/kept-download.sh
       - scripts/newest-key.sh
       - scripts/newest-release.sh
@@ -63,3 +64,30 @@ jobs:
     # The action keeps what it verified; running it on main keeps the entry
     # in use and readable by every branch and tag.
     uses: antimatter-studios/rust-fs-core/.github/workflows/keep-chore.yml@latest
+
+  winfsp-msi:
+    name: WinFsp MSI
+    # Windows, for the same reason. One MSI serves both architectures.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: resolve the newest WinFsp
+        id: newest-winfsp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/newest-key.sh winfsp
+
+      - name: keep the WinFsp MSI for when its host is down
+        uses: actions/cache@v4
+        with:
+          path: installer/redist
+          key: newest-winfsp-msi-${{ steps.newest-winfsp.outputs.key }}
+          restore-keys: newest-winfsp-msi-
+
+      - name: fetch the WinFsp MSI the installer bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-winfsp-msi.sh

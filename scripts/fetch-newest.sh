@@ -2,7 +2,7 @@
 #
 # fetch-newest.sh -- the newest release of a tool, verified, kept and recorded.
 #
-#   fetch-newest.sh KEPT_DIR llvm-mingw|llvm ARCH
+#   fetch-newest.sh KEPT_DIR llvm-mingw|llvm|winfsp [ARCH]
 #
 # Leaves the file in KEPT_DIR, and beside it TOOL.record: one line holding its
 # version, name, URL and SHA-256, separated by tabs, written only once the file
@@ -11,14 +11,15 @@
 #
 # Verified means the SHA-256 GitHub publishes for the release's file and, for
 # LLVM, the build attestation its release notes ask to be checked, which only
-# llvm-project's own workflows can sign. LLVM-MinGW publishes no attestation.
+# llvm-project's own workflows can sign. LLVM-MinGW and WinFsp publish no
+# attestation; build.ps1 checks WinFsp's Authenticode signature.
 #
 # When the release API or the release host is down, the last recorded file is
 # used once it passes its recorded SHA-256 again, with a warning that names it.
 # A file that fails a check stops the job, whatever is kept (#38).
 set -euo pipefail
 
-[ $# -eq 3 ] || { echo "usage: fetch-newest.sh KEPT_DIR TOOL ARCH" >&2; exit 2; }
+[ $# -ge 2 ] || { echo "usage: fetch-newest.sh KEPT_DIR TOOL [ARCH]" >&2; exit 2; }
 kept="$1" tool="$2"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 record="$kept/$tool.record"
