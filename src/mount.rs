@@ -430,6 +430,13 @@ impl Mount {
         Ok(())
     }
 
+    /// Delete `path`, staged entirely in the overlay. The WinFsp `cleanup`
+    /// callback calls this, so a test off Windows reaches what it does.
+    pub fn delete_path(&self, path: &str) -> std::result::Result<(), &'static str> {
+        self.overlay.delete(path);
+        Ok(())
+    }
+
     /// Apply the configured `DismountPolicy`. Public so the integration
     /// tests can drive it directly without going through a real WinFsp
     /// host. Always called from `run_impl` on Ctrl-C as well.
@@ -1471,7 +1478,8 @@ mod winfsp_adapter {
 
         fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
             if !self.is_read_only() && *context.pending_delete.lock().unwrap() {
-                self.mount.overlay.delete(&context.unix_path);
+                // `cleanup` has no status to answer with.
+                let _ = self.mount.delete_path(&context.unix_path);
             }
         }
 
