@@ -99,6 +99,8 @@ Two dismount policies decide what happens to the staged writes, and `--ro` refus
 | `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount. The released installers have it; a build without the [`overlay-sidecar` feature](#optional-sidecar-feature) refuses the option | Audit what was edited; replay later |
 | `--ro` | Reject all writes at the WinFsp callback layer with `STATUS_MEDIA_WRITE_PROTECTED` | Force read-only even on the "default" R/W mount |
 
+In a sidecar, a `CreatedDir` entry with `"opaque": true` took a deleted directory's place: the image's files below that path are gone, except where an entry of their own says otherwise. A sidecar from an older driver never has the field, so its absence there does not show that nothing was deleted.
+
 **Caveat: the overlay is in-memory.** Large writes can OOM. There is no streaming-to-disk overflow path, and no option writes the changes into an XFS volume or a new image. Do not use a mounted volume for multi-GB writes, or for changes you need to keep as files.
 
 The right-click verb invokes [`installer/Mount-Xfs.ps1`](./installer/Mount-Xfs.ps1) which takes a `-ReadOnly` switch. To force the verb itself read-only, edit `HKCR\SystemFileAssociations\.img\shell\MountAsXfs\command` to add `-ReadOnly` to the script invocation.
