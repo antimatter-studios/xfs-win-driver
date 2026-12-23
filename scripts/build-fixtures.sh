@@ -41,7 +41,7 @@ rm -f "$IMG"
 # 300 MiB: comfortably over mkfs.xfs's ~16 MiB floor, small enough to
 # build in a second and to hold in a runner's disk without thought.
 truncate -s 300M "$IMG"
-mkfs.xfs -q -L DJTEST "$IMG"
+mkfs.xfs -q -L DJTEST -m uuid=c3f05a18-7be2-49d6-a1c4-58e0b6d92f37 "$IMG"
 
 mount -o loop "$IMG" "$MNT"
 trap 'umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true' EXIT

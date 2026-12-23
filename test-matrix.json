@@ -271,6 +271,27 @@
           "extra": "__none__"
         }
       ]
+    },
+    "mount-volume-serial": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "The volume serial number Windows shows is the volume's own: the first eight digits of the UUID build-fixtures.sh gives mkfs (c3f05a18-7be2-49d6-a1c4-58e0b6d92f37), never a constant.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "win-serial-via-mount",
+          "drive": "S",
+          "expect_serial": "C3F0-5A18"
+        }
+      ]
     }
   }
 }

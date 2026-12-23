@@ -32,7 +32,7 @@ vars:
   FS_XFS_URL: https://github.com/antimatter-studios/rust-fs-xfs.git
   FS_XFS_REF: v0.12.1
   SKELETON_URL: https://github.com/antimatter-studios/winfsp-fs-skeleton.git
-  SKELETON_REF: v0.2.2
+  SKELETON_REF: c40f8d2cab032243d7dbee917a4f001dd69e0b25
   # fs-windows-test-harness, which fs-test-harness became at v4.0.0: the
   # matrix runs through it, in CI as on a developer's Windows VM (#7).
   HARNESS_URL: https://github.com/antimatter-studios/fs-windows-test-harness.git
