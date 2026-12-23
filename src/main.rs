@@ -11,7 +11,7 @@ use winfsp_fs_skeleton::FsBackend;
 
 // We use the library re-exports so integration tests under `tests/`
 // can reach the same modules without a duplicate `#[path]` shim.
-use xfs_win_driver::{mount, probe};
+use xfs_win_driver::{mount, probe, sidecar};
 
 struct XfsBackend;
 
@@ -224,6 +224,7 @@ fn cmd_mount(
 ) -> Result<()> {
     let path = PathBuf::from(disk);
     let policy = if let Some(p) = scratch_sidecar {
+        sidecar::refuse_the_disk(&path, &p)?;
         mount::DismountPolicy::Sidecar(p)
     } else {
         // Either `--scratch-discard` was passed explicitly, or no
