@@ -101,7 +101,7 @@ Two dismount policies decide what happens to the staged writes, and `--ro` refus
 
 In a sidecar, a `CreatedDir` entry with `"opaque": true` took a deleted directory's place: the image's files below that path are gone, except where an entry of their own says otherwise. A sidecar from an older driver never has the field, so its absence there does not show that nothing was deleted.
 
-**Caveat: the overlay is in-memory.** Large writes can OOM. There is no streaming-to-disk overflow path, and no option writes the changes into an XFS volume or a new image. Do not use a mounted volume for multi-GB writes, or for changes you need to keep as files.
+**Caveat: the overlay is in-memory.** Large writes can OOM. There is no streaming-to-disk overflow path, and no option writes the changes into an XFS volume or a new image. Renaming a directory reads all of its files into memory too, and is refused if the directory holds something the overlay cannot, such as a symbolic link. Do not use a mounted volume for multi-GB writes, or for changes you need to keep as files.
 
 The right-click verb invokes [`installer/Mount-Xfs.ps1`](./installer/Mount-Xfs.ps1) which takes a `-ReadOnly` switch. To force the verb itself read-only, edit `HKCR\SystemFileAssociations\.img\shell\MountAsXfs\command` to add `-ReadOnly` to the script invocation.
 

@@ -20,6 +20,7 @@
 //! no verbatim copies of winfsp-rs example filesystems or xfs-utils.
 
 use anyhow::{anyhow, bail, Context, Result};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ use fs_xfs::Filesystem;
 use winfsp_fs_skeleton::device::{BlockSource, FileSource};
 use winfsp_fs_skeleton::partition;
 
-use crate::overlay::{Overlay, OverlayEntry, OverlayLookup};
+use crate::overlay::{is_beneath, normalize_path, Overlay, OverlayEntry, OverlayLookup};
 
 /// A `BlockRead` shim that:
 ///   - Forwards every read into a `FileSource` (sector-aligned raw-disk
@@ -364,10 +365,11 @@ impl Mount {
     /// So the source is read out of the image first and staged at the
     /// destination, and the old path is tombstoned.
     ///
-    /// A directory renames as an empty `CreatedDir`, which is a real
-    /// limitation and not an oversight: the children are not staged at
-    /// the new path, and are gone from the old one with their directory.
-    /// Recursive restaging is the fix, and it is not written yet (#70).
+    /// A directory takes everything beneath it along: what is staged
+    /// there moves, and what only the image has is read and staged at the
+    /// new path, so the whole tree is then held in memory. If any of it
+    /// cannot be staged, such as a symbolic link, the rename fails and
+    /// nothing has changed.
     ///
     /// This lived inside the `cfg(windows)` WinFsp `rename` callback,
     /// where nothing off Windows could reach it -- so the one operation
@@ -409,6 +411,10 @@ impl Mount {
             }
         };
 
+        if is_dir && is_beneath(to, from) {
+            return Err("rename: a directory cannot move into itself");
+        }
+
         // A tombstone at the destination means it was deleted through
         // the overlay, so the name is free even though the image still
         // has it -- checking the underlay here would resurrect it.
@@ -422,12 +428,105 @@ impl Mount {
         }
 
         if is_dir {
-            self.overlay.create_dir(to, mode);
-        } else {
-            self.overlay.create_file(to, content, mode);
+            let from_image = self.image_tree(from)?;
+            // Only a name the image certainly does not have hides nothing.
+            let hides_image = !matches!(self.fs.lookup_path(to), Err(fs_xfs::Error::NotFound));
+            return self.overlay.move_dir(from, to, from_image, hides_image);
         }
+        self.overlay.create_file(to, content, mode);
         self.overlay.delete(from);
         Ok(())
+    }
+
+    /// Directory `root` and everything beneath it that the mount shows
+    /// straight from the image, as the entries that would stage it. Each
+    /// has its path from `root`: empty for `root` itself, and otherwise
+    /// with a leading `/`.
+    ///
+    /// Fails if any of it cannot be read or cannot be staged, because the
+    /// caller is about to hide the image's copy.
+    fn image_tree(
+        &self,
+        root: &str,
+    ) -> std::result::Result<Vec<(String, OverlayEntry)>, &'static str> {
+        use fs_xfs::Error as E;
+        let root = normalize_path(root);
+        let top = match self.fs.lookup_path(&root) {
+            Ok(inode) => inode,
+            // The directory was made in the mount.
+            Err(E::NotFound | E::NotADirectory) => return Ok(Vec::new()),
+            Err(_) => return Err("underlay read error"),
+        };
+        let mut found = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![(String::new(), top)];
+        while let Some((below, inode)) = pending.pop() {
+            let from_image = match self.overlay.lookup(&format!("{root}{below}")) {
+                OverlayLookup::Deleted => continue,
+                OverlayLookup::Hit(entry) if !entry.is_dir() => continue,
+                // A staged directory still shows the image's files in it.
+                OverlayLookup::Hit(_) => false,
+                OverlayLookup::Miss => true,
+            };
+            let mtime = u64::try_from(inode.mtime.sec).unwrap_or(0);
+            let mode = inode.mode;
+            if !inode.is_dir() {
+                if !from_image {
+                    continue;
+                }
+                if !inode.is_regular_file() {
+                    return Err("rename: the directory holds something that cannot be moved");
+                }
+                let content = self.read_whole(&inode)?;
+                found.push((
+                    below,
+                    OverlayEntry::Created {
+                        content,
+                        mode,
+                        mtime,
+                    },
+                ));
+                continue;
+            }
+            // Only a damaged image reaches one directory twice, and a loop
+            // would never end.
+            if !seen.insert(inode.ino) {
+                return Err("underlay read error");
+            }
+            let (dir, raw) = self
+                .fs
+                .read_inode_raw(inode.ino)
+                .map_err(|_| "underlay read error")?;
+            let children = self
+                .fs
+                .read_dir(&dir, &raw)
+                .map_err(|_| "underlay read error")?;
+            for child in children {
+                if child.name == b"." || child.name == b".." {
+                    continue;
+                }
+                // The mount cannot list such a name, so it would be lost
+                // without a trace.
+                let name = std::str::from_utf8(&child.name)
+                    .map_err(|_| "rename: the directory holds something that cannot be moved")?;
+                let inode = self
+                    .fs
+                    .read_inode(child.ino)
+                    .map_err(|_| "underlay read error")?;
+                pending.push((format!("{below}/{name}"), inode));
+            }
+            if from_image {
+                found.push((
+                    below,
+                    OverlayEntry::CreatedDir {
+                        mode,
+                        mtime,
+                        opaque: false,
+                    },
+                ));
+            }
+        }
+        Ok(found)
     }
 
     /// Apply the configured `DismountPolicy`. Public so the integration
