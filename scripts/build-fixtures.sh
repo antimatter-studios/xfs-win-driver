@@ -172,3 +172,33 @@ echo "xfs-rmap-deep.img: deepest rmap tree is $deepest level(s) over $agcount gr
 
 echo "built $DEEP"
 ls -la "$DEEP"
+
+# --- xfs-withlink.img: a symlink inside a directory -------------------
+#
+# A directory with a symlink beside a file: the mount's overlay cannot hold
+# the link, so renaming the directory must be refused, not lose it
+# (tests/renamed_directory.rs).
+#
+# It is an image of its own because the matrix lists the root of
+# xfs-content.img exactly, and because a link inside one of the directories
+# there would make that directory one that cannot be renamed.
+WITHLINK="$OUT/xfs-withlink.img"
+rm -f "$WITHLINK"
+truncate -s 300M "$WITHLINK"
+mkfs.xfs -q -L DJWITHLINK "$WITHLINK"
+
+MNT=$(mktemp -d)
+mount -o loop "$WITHLINK" "$MNT"
+trap 'umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true' EXIT
+
+mkdir -p "$MNT/withlink"
+printf 'beside a link' > "$MNT/withlink/file.txt"
+ln -s file.txt "$MNT/withlink/link"
+
+sync
+umount "$MNT"
+trap - EXIT
+rmdir "$MNT"
+
+echo "built $WITHLINK"
+ls -la "$WITHLINK"
