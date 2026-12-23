@@ -262,6 +262,13 @@ impl Overlay {
         insert_dir(&mut map, &key, mode);
     }
 
+    /// Whether whatever the underlay has beneath `path` is hidden, so that a
+    /// directory there holds only what was created in it.
+    pub fn hides_underlay_beneath(&self, path: &str) -> bool {
+        let map = self.entries.read().expect("overlay lock poisoned");
+        underlay_hidden_beneath(&map, &normalize_path(path))
+    }
+
     /// Stage `path` as a tombstone. Future reads return NotFound even
     /// if the underlay has an entry at this path. If the entry was a
     /// purely-overlay creation, the tombstone is functionally equivalent
