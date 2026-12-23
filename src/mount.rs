@@ -541,9 +541,71 @@ impl Mount {
         Ok(found)
     }
 
-    /// Delete `path`, staged entirely in the overlay. The WinFsp `cleanup`
+    /// Whether `path` may be deleted: a directory only when the mount shows
+    /// nothing in it. The WinFsp `set_delete` callback calls this.
+    ///
+    /// An entry of the image whose name is not UTF-8 counts, though Windows
+    /// is never shown it: deleting the directory would lose it unseen. A
+    /// directory that cannot be read is not deleted either.
+    pub fn check_delete(&self, path: &str) -> std::result::Result<(), &'static str> {
+        const NOT_EMPTY: &str = "delete: directory not empty";
+        let is_overlay_dir = match self.overlay.lookup(path) {
+            OverlayLookup::Hit(entry) if entry.is_dir() => true,
+            OverlayLookup::Hit(_) | OverlayLookup::Deleted => return Ok(()),
+            OverlayLookup::Miss => false,
+        };
+        if self
+            .overlay
+            .iter_dir(path)
+            .iter()
+            .any(|(_, entry)| !entry.is_deleted())
+        {
+            return Err(NOT_EMPTY);
+        }
+        if self.overlay.hides_underlay_beneath(path) {
+            return Ok(());
+        }
+        let dir = match self.fs.lookup_path(path) {
+            Ok(inode) if inode.is_dir() => inode,
+            Ok(_) => return Ok(()),
+            // Only the overlay has this directory, or nothing does.
+            Err(e) if is_overlay_dir && ntstatus_for(&e) == ntstatus::OBJECT_NAME_NOT_FOUND => {
+                return Ok(())
+            }
+            Err(e) if ntstatus_for(&e) == ntstatus::OBJECT_NAME_NOT_FOUND => {
+                return Err("delete: not found")
+            }
+            Err(_) => return Err("underlay read error"),
+        };
+        let (dir, raw) = self
+            .fs
+            .read_inode_raw(dir.ino)
+            .map_err(|_| "underlay read error")?;
+        let children = self
+            .fs
+            .read_dir(&dir, &raw)
+            .map_err(|_| "underlay read error")?;
+        let left = children
+            .iter()
+            .filter(|e| e.name != b"." && e.name != b"..")
+            .any(|e| match std::str::from_utf8(&e.name) {
+                Ok(name) => {
+                    let child = format!("{}/{name}", path.trim_end_matches('/'));
+                    !matches!(self.overlay.lookup(&child), OverlayLookup::Deleted)
+                }
+                Err(_) => true,
+            });
+        if left {
+            return Err(NOT_EMPTY);
+        }
+        Ok(())
+    }
+
+    /// Delete `path`, staged entirely in the overlay, if
+    /// [`check_delete`](Self::check_delete) allows it. The WinFsp `cleanup`
     /// callback calls this, so a test off Windows reaches what it does.
     pub fn delete_path(&self, path: &str) -> std::result::Result<(), &'static str> {
+        self.check_delete(path)?;
         self.overlay.delete(path);
         Ok(())
     }
@@ -792,9 +854,9 @@ mod winfsp_adapter {
     use std::sync::Mutex;
     use widestring::U16CStr;
     use windows::Win32::Foundation::{
-        STATUS_ACCESS_DENIED, STATUS_END_OF_FILE, STATUS_INVALID_DEVICE_REQUEST,
-        STATUS_MEDIA_WRITE_PROTECTED, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION,
-        STATUS_OBJECT_NAME_NOT_FOUND,
+        STATUS_ACCESS_DENIED, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
+        STATUS_INVALID_DEVICE_REQUEST, STATUS_IO_DEVICE_ERROR, STATUS_MEDIA_WRITE_PROTECTED,
+        STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
     };
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
@@ -1592,13 +1654,24 @@ mod winfsp_adapter {
             delete_file: bool,
         ) -> FspResult<()> {
             self.ensure_writable()?;
+            if delete_file {
+                self.mount
+                    .check_delete(&context.unix_path)
+                    .map_err(|e| match e {
+                        "delete: directory not empty" => STATUS_DIRECTORY_NOT_EMPTY,
+                        "delete: not found" => STATUS_OBJECT_NAME_NOT_FOUND,
+                        _ => STATUS_IO_DEVICE_ERROR,
+                    })?;
+            }
             *context.pending_delete.lock().unwrap() = delete_file;
             Ok(())
         }
 
         fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
             if !self.is_read_only() && *context.pending_delete.lock().unwrap() {
-                // `cleanup` has no status to answer with.
+                // Checked again: something may have been created in the
+                // directory since `set_delete`. `cleanup` has no status to
+                // answer with, so it is then left as it is.
                 let _ = self.mount.delete_path(&context.unix_path);
             }
         }
