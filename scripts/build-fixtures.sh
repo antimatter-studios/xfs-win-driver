@@ -86,6 +86,12 @@ for i in $(seq 1 200); do printf 'e%s' "$i" > "$MNT/manyentries/entry-$i.txt"; d
 ln -s /small.txt "$MNT/link-to-small"
 ln -s /nowhere-at-all "$MNT/dangling-link"
 
+# A directory with a symlink beside a file: the mount's overlay cannot hold
+# the link, so renaming the directory must be refused, not lose it.
+mkdir -p "$MNT/withlink"
+printf 'beside a link' > "$MNT/withlink/file.txt"
+ln -s file.txt "$MNT/withlink/link"
+
 # A file whose name is not ASCII. XFS stores names as bytes and does not
 # require valid UTF-8, so the driver must not assume it.
 printf 'unicode name' > "$MNT/naïve-café.txt"
