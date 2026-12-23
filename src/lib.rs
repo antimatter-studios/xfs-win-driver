@@ -10,4 +10,6 @@
 pub mod mount;
 pub mod overlay;
 pub mod probe;
+#[cfg(feature = "overlay-sidecar")]
+mod replace_file;
 pub mod sidecar;
