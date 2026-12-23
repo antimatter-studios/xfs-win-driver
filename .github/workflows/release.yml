@@ -364,37 +364,15 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
-    env:
-      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-      PACKAGE: AntimatterStudios.xfs-win-driver
     steps:
+      - uses: actions/checkout@v4
+      # wingetcreate runs holding the token, so the script checks the newest
+      # one against the SHA-256 its publisher's release lists before anything
+      # uses the token, and retries the downloads
+      # (tests/verified_wingetcreate.rs).
       - name: submit, or say why not
-        shell: pwsh
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not $env:WINGET_TOKEN) {
-            Write-Host "::notice::WINGET_TOKEN is not configured, so this version is not submitted to winget. A token that can push to the winget-pkgs fork, saved as the WINGET_TOKEN secret, makes every later release submit itself."
-            exit 0
-          }
-          $manifests = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/a/AntimatterStudios/xfs-win-driver"
-          try {
-            Invoke-RestMethod $manifests -Headers @{ Authorization = "Bearer $env:WINGET_TOKEN" } | Out-Null
-          } catch {
-            if ($_.Exception.Response.StatusCode -ne [System.Net.HttpStatusCode]::NotFound) { throw }
-            Write-Host "::notice::$env:PACKAGE is not in winget-pkgs yet. The first version is submitted by hand (winget/ holds its manifests); every later version is submitted from here."
-            exit 0
-          }
-          # wingetcreate submits from the fork owned by the token's user.
-          $me = gh api user --jq .login
-          if ($LASTEXITCODE -ne 0 -or -not $me) { throw 'Could not identify the WINGET_TOKEN user' }
-          gh repo sync "$me/winget-pkgs" --source microsoft/winget-pkgs --branch master
-          if ($LASTEXITCODE -ne 0) { throw "Could not sync $me/winget-pkgs" }
-
-          $version = $env:GITHUB_REF_NAME.Substring(1)
-          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"
-          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
-          .\wingetcreate.exe update $env:PACKAGE --version $version `
-            --urls "$base/xfs-win-driver-$version-x64-Setup.exe|x64" "$base/xfs-win-driver-$version-arm64-Setup.exe|arm64" `
-            --submit --token $env:WINGET_TOKEN
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GITHUB_API_TOKEN: ${{ github.token }}
+        run: bash scripts/submit-winget.sh "$GITHUB_REF_NAME"
