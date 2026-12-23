@@ -230,6 +230,11 @@ jobs:
       - name: A damaged fixture is refused
         run: sudo scripts/tests/build-fixtures-refuses-damage.sh
 
+      # umount returning is not the end of the filesystem while another
+      # mount namespace holds a copy of the mount (#81).
+      - name: A fixture still mounted elsewhere is waited for
+        run: sudo scripts/tests/build-fixtures-waits-for-unmount.sh
+
       - uses: actions/cache@v4
         with:
           path: |
