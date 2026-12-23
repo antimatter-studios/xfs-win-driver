@@ -241,6 +241,14 @@ jobs:
           XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
         run: cargo test --locked --no-default-features -- --nocapture
 
+      # The files of a deleted directory stay gone, in the mount and in the
+      # sidecar (#69). It needs the feature, which the other runs here leave
+      # off, and it fails, not skips, without the fixture.
+      - name: A deleted directory's files stay gone
+        env:
+          XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
+        run: cargo test --locked --no-default-features --features overlay-sidecar --test deleted_directory
+
       # A skip is not a pass. If the fixture is present and something
       # still skipped, the locator is broken and the suite is quietly
       # proving less than it claims.
