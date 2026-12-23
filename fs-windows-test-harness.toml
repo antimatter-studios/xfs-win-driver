@@ -85,6 +85,13 @@ host = "vm"
 command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-cat-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/xfs.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: {step.rw_flag?} {step.extra?}' -ReadyLine 'xfs mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectContent '{step.expect_content?}' -ExpectSize '{step.expect_size?}' -ExpectSha256 '{step.expect_sha256?}'"
 expect_exit = 0
 
+[ops.win-rmdir-via-mount]
+# This repository's op: `rmdir` without /s refuses a directory that is not
+# empty, as NTFS does, and nothing in it changes (#72). The mount is writable.
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/vm/win-rmdir-via-mount.ps1' -HarnessRoot '{vm.harness_root}' -BinaryCmd '{vm.workdir}/target/release/xfs.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}:' -ReadyLine 'xfs mounted at' -Drive '{step.drive}' -Path '{step.path}' -ControlPath '{step.control_path}'"
+expect_exit = 0
+
 [mount]
 command    = "{binary} mount {image} --drive {drive} {extra}"
 ready_line = "xfs mounted at"
