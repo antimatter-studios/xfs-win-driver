@@ -198,3 +198,41 @@ fn the_build_attests_both_installer_formats() {
         "both installer formats must be attested on every build"
     );
 }
+
+#[test]
+fn the_release_version_agrees_across_cargo_winget_and_changelog() {
+    let cargo = read("Cargo.toml");
+    let version = cargo
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|line| line.strip_suffix('"'))
+        .expect("Cargo.toml must declare a package version");
+    assert!(!version.is_empty(), "Cargo.toml declares an empty version");
+
+    let lock = read("Cargo.lock");
+    let locked = lock
+        .split("[[package]]")
+        .find(|entry| entry.contains("\nname = \"xfs-win-driver\"\n"))
+        .expect("Cargo.lock has no xfs-win-driver package");
+    assert!(
+        locked.contains(&format!("\nversion = \"{version}\"\n")),
+        "Cargo.lock's xfs-win-driver version does not match Cargo.toml's {version}"
+    );
+
+    for manifest in [
+        "winget/version.yaml",
+        "winget/installer.yaml",
+        "winget/locale.en-US.yaml",
+    ] {
+        assert!(
+            read(manifest).contains(&format!("PackageVersion: {version}\n")),
+            "{manifest} does not carry Cargo.toml's version {version}"
+        );
+    }
+
+    let changelog = read("CHANGELOG.md");
+    assert!(
+        changelog.contains(&format!("## [{version}]")),
+        "CHANGELOG.md has no section for Cargo.toml's version {version}"
+    );
+}

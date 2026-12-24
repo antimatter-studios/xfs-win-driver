@@ -9,3 +9,118 @@ Changes not yet released are fragments in [`changelog.d/`](changelog.d/), one pe
 pull request; a release gathers them into a section here.
 
 ## [Unreleased]
+
+## [0.1.0] — 2026-12-24
+
+### Added
+
+- Windows x64 and arm64 installers carry verifiable GitHub build provenance and are Authenticode-signed when the release signing secrets are configured.
+- After the first winget submission, tagged releases can submit later versions from a synced winget fork.
+
+- **The matrix reads a volume whose reverse-mapping tree is two levels deep.** `scripts/build-fixtures.sh` builds `xfs-rmap-deep.img` with rmapbt on and a file of 1024 one-block extents, refuses the image unless `xfs_db` reports a two-level rmap tree, and two scenarios read that file by hash, from the host and through the mount.
+
+### Changed
+
+- Tagged Windows installer releases are marked as pre-releases.
+
+- **The winget manifest declares GPL-3.0-or-later**, the licence
+  `Cargo.toml` and the README already state, instead of GPL-3.0 only.
+
+- The XFS port, and what porting a win-driver actually costs.
+- Real XFS filesystems, and the EROFS leftovers deleted ([#3](https://github.com/antimatter-studios/xfs-win-driver/pull/3)).
+- The hooks live outside the working tree now ([#5](https://github.com/antimatter-studios/xfs-win-driver/pull/5)).
+- The Windows matrix runs in CI, on the current harness, against images this repository builds ([#8](https://github.com/antimatter-studios/xfs-win-driver/pull/8)).
+- A release is tested installed before it is published, and winget follows ([#9](https://github.com/antimatter-studios/xfs-win-driver/pull/9)).
+- The release builds from the sibling checkouts CI uses ([#11](https://github.com/antimatter-studios/xfs-win-driver/pull/11)).
+- The driver builds on rust-fs-xfs 0.12 and rust-fs-core 0.3 ([#12](https://github.com/antimatter-studios/xfs-win-driver/pull/12)).
+- Wip.
+- **The driver builds on rust-fs-xfs 0.12.1 and rust-fs-core 0.3.7.** Both pins are current again, and the floor of executed matrix scenarios rises from 11 to 13.
+
+### Fixed
+
+- **A `--scratch-sidecar` path that becomes a link to the image during the
+  mount no longer costs the image.** The dismount wrote through the link. It
+  now writes a new file and renames it into place, so a link is replaced, and
+  a save that fails leaves an earlier sidecar whole. The sidecar's directory
+  must allow new files (#53).
+
+- **A `--scratch-sidecar` whose directory becomes a link to the image's
+  directory during the mount no longer costs the image.** With the image's file
+  name, the path then named the image itself, and the dismount replaced it. The
+  dismount now compares the file it is about to replace with the image by
+  identity, leaves the image alone, and reports that the changes were not saved
+  (#59).
+
+- **The files of a deleted directory stay gone.** After a directory of the
+  image was deleted, its files could still be opened by path, and creating the
+  directory again brought them all back. A `--scratch-sidecar` now records it:
+  the entry of a directory that took a deleted one's place has
+  `"opaque": true`. Older sidecars still parse, and every other entry is
+  written as before (#69).
+
+- **A renamed directory keeps its files.** Renaming a directory in the mount
+  reported success and left the new directory empty. Its files and
+  subdirectories now move with it, those of the image and those created or
+  changed in the mount. A directory that holds something the mount cannot
+  move, such as a symbolic link, is not renamed, and neither is one moved into
+  itself (#70).
+
+- **A directory that is not empty is not deleted.** Asking Windows to remove
+  one, as `rmdir` without `/s` does, succeeded and took everything in it out
+  of the mount. It now fails with "The directory is not empty". What counts
+  is what the mount shows, so a directory whose files were all deleted first
+  can still be deleted (#72).
+
+- **A rename no longer replaces a directory.** Renaming a file or a directory
+  onto an existing directory, with permission to replace it, succeeded and
+  dropped everything in that directory. It is now refused with "access
+  denied", as NTFS refuses it, and nothing changes (#75).
+
+- **`xfs --help` says the driver mounts volumes.** It said the driver would
+  "(eventually)" mount them, and `xfs info --help` promised a root NID, which
+  is an EROFS field; it prints the root inode (#65).
+
+- **A mounted volume has its own serial number.** It is the first eight digits
+  of the XFS UUID, as `vol X:` prints it. The mount gave none, so Windows had
+  nothing to tell two mounted volumes apart by.
+
+- **`mount` fails in a build that has no WinFsp mount.** Without the `mount`
+  feature, or off Windows, it printed a message and exited 0 with nothing
+  mounted. It now returns an error naming what the build lacks (#40).
+
+- **The installer has its own UpgradeCodes.** The bundle and the MSI carried
+  erofs-win-driver's, so Windows took the two drivers for one product and
+  installing one could remove the other (#36).
+
+- **The released driver writes the `--scratch-sidecar` file.** It was built
+  without the feature, so the option was accepted and the changes were lost at
+  dismount. A build without the feature now refuses the option before anything
+  is mounted (#44).
+
+- **A `--scratch-sidecar` that is the mounted image is refused.** The dismount
+  replaced the image with the sidecar's JSON. The path is now compared with the
+  disk by file identity before anything is mounted, so another spelling or a
+  link to the image is refused too, and so is any raw device (#50).
+
+- **A `--scratch-sidecar` that cannot be written fails `xfs mount`.** A path
+  that cannot be written is refused before anything is mounted, and a write
+  that fails at dismount makes the command exit non-zero. It printed a warning
+  and exited 0, with the changes lost (#47).
+
+- **Explorer no longer lists a directory for ever.** winfsp-rs 0.13.2 stops
+  `set_name` writing a NUL into directory entries, which kept WinFSP from
+  finding where a listing had got to.
+
+- The winget manifests link to `github.com/antimatter-studios/xfs-win-driver`, where the installers and issues are, instead of an owner that answers 404.
+
+- **The WinFsp install fails its own step when nothing was installed (#20).**
+  `choco install winfsp` exits 0 when the Chocolatey feed cannot serve the
+  package, and the job then failed much later in `winfsp-sys`'s build script.
+  `scripts/install-winfsp.ps1` retries a feed error and refuses to finish unless
+  WinFsp's headers are on disk; every workflow installs WinFsp through it.
+
+- **A transient HTTP 5xx from the chore release download no longer fails a CI job.** Every chore download in the workflows retries up to five times on any error.
+- **A directory the reader cannot list is an I/O error, never an empty folder.** A directory whose contents, or one of whose children, could not be read was shown to Windows as empty or short; the listing now fails with `STATUS_IO_DEVICE_ERROR`, or `STATUS_FILE_CORRUPT_ERROR` for corrupt metadata.
+- Make the XFS port build, and gate what it cannot yet test ([#1](https://github.com/antimatter-studios/xfs-win-driver/pull/1)).
+- Use the ranged read, which exists ([#2](https://github.com/antimatter-studios/xfs-win-driver/pull/2)).
+
