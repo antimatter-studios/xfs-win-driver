@@ -7,16 +7,16 @@
 //! driver that quietly wrote through would pass the first half alone.
 //!
 //! REWRITTEN 2026-09-04. The previous version built its underlay with
-//! `fs_xfs::mkfs::build_image`, a module that does not exist — creating
-//! an XFS filesystem from nothing is unfinished work in the reader — and
-//! the whole file was gated off behind a feature nothing enabled. It
-//! came from `erofs-win-driver`, where that module does exist.
+//! `fs_xfs::mkfs::build_image`, a function that does not exist — the
+//! reader's `mkfs` makes only an empty volume — and the whole file was
+//! gated off behind a feature nothing enabled. It came from
+//! `erofs-win-driver`, whose reader does have that function.
 //!
 //! Two tests are gone rather than rewritten: `dismount_rebuild_*`
 //! exercised `DismountPolicy::Rebuild`, which serialises the overlay
 //! into a fresh image through the reader's `mkfs`. That policy is
 //! removed from this driver for the same reason, so there is nothing
-//! left for them to test. They come back with `mkfs.xfs`.
+//! left for them to test. They come back if the policy does.
 
 mod common;
 

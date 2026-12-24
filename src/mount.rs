@@ -6,18 +6,18 @@
 //! `fs_xfs::Filesystem` is then exposed to WinFsp via the
 //! `FileSystemContext` trait.
 //!
-//! Read-only by design: XFS is read-only at the format level, so every
-//! mutating WinFsp callback that would otherwise need wiring just inherits
-//! the trait's default `STATUS_INVALID_DEVICE_REQUEST`. WinFsp's
-//! `read_only_volume` flag is also set on `VolumeParams`, which is the
-//! primary gate — Explorer renders the drive as RO, the cache manager
-//! short-circuits writes, and the few callbacks that *do* dispatch
-//! (notably `set_security`) accept-and-ignore so common Explorer flows
-//! don't error out.
+//! The volume is never written to. XFS is a read-write format; it is
+//! this driver that opens every volume read-only. By default the mount
+//! still accepts writes, and stages them in an in-memory `Overlay` whose
+//! fate at dismount is the `DismountPolicy`. With `--ro`
+//! (`WriteMode::ReadOnly`) WinFsp's `read_only_volume` flag is set on
+//! `VolumeParams`, so Explorer renders the drive as RO and the cache
+//! manager short-circuits writes, and a callback that would stage a
+//! change returns `STATUS_MEDIA_WRITE_PROTECTED`.
 //!
 //! Structure mirrors `ext4-win-driver/src/mount.rs` for consistency
 //! across our Windows driver family. Code was written independently;
-//! no verbatim copies of winfsp-rs example filesystems or xfs-utils.
+//! no verbatim copies of winfsp-rs example filesystems or xfsprogs.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeSet;
@@ -41,8 +41,7 @@ use crate::replace_file::replace_file;
 ///     XFS reader a partition slice without it knowing about the
 ///     surrounding disk.
 ///   - Reports `len` as the device size, so `BlockRead::size_bytes`
-///     correctly reflects the slice's length (used by the XFS
-///     compressed-read path's `dev_size` cap).
+///     correctly reflects the slice's length.
 struct PartitionDevice {
     src: Arc<dyn BlockSource>,
     base: u64,
@@ -76,7 +75,7 @@ impl BlockRead for PartitionDevice {
 }
 
 /// What to do with the in-memory read-write overlay when the user
-/// presses Ctrl-C / dismounts. XFS is read-only at the format level,
+/// presses Ctrl-C / dismounts. This driver never writes to the volume,
 /// so any writes the user made through the WinFsp surface are
 /// stash-and-replay state — the `DismountPolicy` decides where (or
 /// whether) that state ends up persisted.
@@ -93,15 +92,17 @@ pub enum DismountPolicy {
     Sidecar(PathBuf),
     // NO `Rebuild` VARIANT, unlike erofs-win-driver. That mode
     // serialises the overlay back into a fresh image, and for EROFS it
-    // does so through `fs_erofs::mkfs::build_image`. `rust-fs-xfs` has no
-    // mkfs module: building an XFS filesystem from nothing is
-    // unfinished work — the superblock writer landed, the allocation
-    // group headers, btrees, root inode and log have not.
+    // does so through `fs_erofs::mkfs::build_image`, which takes a whole
+    // tree. `fs_xfs::mkfs::format` makes an empty volume, and nothing
+    // here copies the merged tree into one. rust-fs-xfs's own writers
+    // could not yet do that for every tree: as of 0.12.1 they refuse a
+    // directory whose entries need more than one block.
     //
     // Left absent rather than stubbed. A variant that always returns
     // "not supported" is a promise in the type that the code cannot
     // keep, and `--scratch-rebuild` would appear in `--help` as though
-    // it might work. When mkfs.xfs exists, this comes back.
+    // it might work. It can come back once a merged tree can be written
+    // into a new volume.
 }
 
 /// Per-mount writability flag. `Writable` is the new default — writes
@@ -614,11 +615,8 @@ impl Mount {
     /// tests can drive it directly without going through a real WinFsp
     /// host. `host_then_dismount` applies the same policy after a mount.
     ///
-    /// `Discard` returns Ok with no side effects (the overlay is
-    /// dropped when `Mount` itself drops). `Sidecar` writes a JSON
-    /// dump (requires the `overlay-sidecar` feature). `Rebuild` walks
-    /// the merged tree and emits a fresh XFS image at the configured
-    /// path.
+    /// `Discard` clears the overlay and returns Ok. `Sidecar` writes a
+    /// JSON dump (requires the `overlay-sidecar` feature).
     pub fn apply_dismount_policy(&self) -> Result<()> {
         self.dismount_policy.apply(&self.overlay)
     }
@@ -887,9 +885,8 @@ mod winfsp_adapter {
     //! Reads consult the in-memory overlay first; on Miss they fall
     //! through to the read-only XFS underlay. Writes always land in
     //! the overlay — the underlay image is never touched. On dismount,
-    //! the overlay is either discarded, serialised to a JSON sidecar,
-    //! or used to rebuild a fresh XFS image, controlled by the
-    //! `DismountPolicy` configured at mount time.
+    //! the overlay is either discarded or serialised to a JSON sidecar,
+    //! controlled by the `DismountPolicy` configured at mount time.
     //!
     //! Path conversions: WinFsp gives backslash-separated UTF-16 paths
     //! (`\foo\bar`); XFS's lookup_path wants slash-separated UTF-8
@@ -1747,8 +1744,8 @@ mod winfsp_adapter {
             _context: Option<&Self::FileContext>,
             _file_info: &mut FileInfo,
         ) -> FspResult<()> {
-            // Overlay is in-memory; flush is a no-op. Sidecar / rebuild
-            // dismount policies handle persistence at unmount time.
+            // Overlay is in-memory; flush is a no-op. The Sidecar
+            // dismount policy handles persistence at unmount time.
             Ok(())
         }
 
