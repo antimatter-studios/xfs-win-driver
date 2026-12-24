@@ -264,6 +264,13 @@ jobs:
           XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
         run: cargo test --locked --no-default-features --features overlay-sidecar --test deleted_directory
 
+      # A renamed directory takes its files along (#70). It needs the feature
+      # and the fixture for the same reasons as the step above.
+      - name: A renamed directory keeps its files
+        env:
+          XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
+        run: cargo test --locked --no-default-features --features overlay-sidecar --test renamed_directory
+
       # A skip is not a pass. If the fixture is present and something
       # still skipped, the locator is broken and the suite is quietly
       # proving less than it claims.

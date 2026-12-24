@@ -335,6 +335,75 @@ impl Overlay {
         Ok(())
     }
 
+    /// Move directory `from`, with everything beneath it, to `to`, in place
+    /// of whatever is there. `from` becomes a tombstone.
+    ///
+    /// The overlay cannot see the image, so the caller passes `from_image`:
+    /// an entry for each path the mount shows straight from it, relative to
+    /// `from`. Whatever has been staged or deleted at such a path counts
+    /// instead. `hides_image` says whether the image has something at `to`,
+    /// which must not show through.
+    pub fn move_dir(
+        &self,
+        from: &str,
+        to: &str,
+        from_image: Vec<(String, OverlayEntry)>,
+        hides_image: bool,
+    ) -> Result<(), &'static str> {
+        let from_key = normalize_path(from);
+        let to_key = normalize_path(to);
+        if from_key == to_key {
+            return Ok(());
+        }
+        if is_beneath(&to_key, &from_key) {
+            return Err("rename: a directory cannot move into itself");
+        }
+        let mut map = self.entries.write().expect("overlay lock poisoned");
+        let mut moved: BTreeMap<String, OverlayEntry> = BTreeMap::new();
+        for (below, entry) in from_image {
+            let old = format!("{from_key}{below}");
+            if !map.contains_key(&old) && !underlay_hidden_above(&map, &old) {
+                moved.insert(below, entry);
+            }
+        }
+        for (path, entry) in map.iter() {
+            if (*path == from_key || is_beneath(path, &from_key)) && !entry.is_deleted() {
+                moved.insert(path[from_key.len()..].to_string(), entry.clone());
+            }
+        }
+        if !moved.get("").is_some_and(OverlayEntry::is_dir) {
+            return Err("rename: source not found");
+        }
+
+        drop_beneath(&mut map, &from_key);
+        map.insert(from_key, OverlayEntry::Deleted);
+        recreate_hidden_ancestors(&mut map, &to_key);
+        let hides = hides_image || underlay_hidden_beneath(&map, &to_key);
+        drop_beneath(&mut map, &to_key);
+        for (below, entry) in moved {
+            let entry = match entry {
+                OverlayEntry::CreatedDir { mode, mtime, .. } => OverlayEntry::CreatedDir {
+                    mode,
+                    mtime,
+                    opaque: hides,
+                },
+                // The image has no file here that this one is a change of.
+                OverlayEntry::Modified {
+                    content,
+                    mode,
+                    mtime,
+                } => OverlayEntry::Created {
+                    content,
+                    mode,
+                    mtime,
+                },
+                other => other,
+            };
+            map.insert(format!("{to_key}{below}"), entry);
+        }
+        Ok(())
+    }
+
     /// Return every overlay entry whose parent directory is `dir`.
     /// Used by `read_directory` to merge overlay-only Creates into the
     /// underlay listing AND to identify Deleted children to filter out.
@@ -381,6 +450,12 @@ fn child_prefix(key: &str) -> String {
     } else {
         format!("{key}/")
     }
+}
+
+/// Whether `path` is somewhere beneath directory `dir`, and not `dir` itself.
+pub(crate) fn is_beneath(path: &str, dir: &str) -> bool {
+    let (path, dir) = (normalize_path(path), normalize_path(dir));
+    path != dir && path.starts_with(&child_prefix(&dir))
 }
 
 /// The directories above `key`, outermost first, without the root.
