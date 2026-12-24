@@ -10,6 +10,7 @@
 #[cfg(feature = "overlay-sidecar")]
 mod image_file;
 pub mod mount;
+pub mod open_files;
 pub mod overlay;
 pub mod probe;
 #[cfg(feature = "overlay-sidecar")]

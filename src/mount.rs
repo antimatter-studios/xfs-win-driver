@@ -918,7 +918,7 @@ mod winfsp_adapter {
     use anyhow::{anyhow, Context, Result};
     use std::collections::BTreeSet;
     use std::ffi::c_void;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use widestring::U16CStr;
     use windows::Win32::Foundation::{
         STATUS_ACCESS_DENIED, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
@@ -946,6 +946,7 @@ mod winfsp_adapter {
     use fs_xfs::Filesystem;
 
     use super::{Mount, OverlayEntry, OverlayLookup, WriteMode};
+    use crate::open_files::{OpenFile, OpenFiles};
 
     /// IO_REPARSE_TAG_SYMLINK — Microsoft public symlink tag. We surface
     /// XFS symlinks as Windows reparse points so Explorer can render
@@ -1093,14 +1094,13 @@ mod winfsp_adapter {
 
     /// Per-open file handle state.
     ///
-    /// `inode` is `None` when the open path is overlay-only (no
-    /// underlay counterpart) — e.g. a freshly Created file or
-    /// CreatedDir. Read / write callbacks dispatch on `unix_path`
-    /// against the overlay first; on Miss they consult the underlay
-    /// via the cached `inode`.
+    /// `file` is where the open file is now, which a rename changes, and
+    /// its inode: `None` when the path is overlay-only (no underlay
+    /// counterpart) — e.g. a freshly Created file or CreatedDir. Read /
+    /// write callbacks dispatch on its path against the overlay first; on
+    /// Miss they consult the underlay via the cached inode.
     pub struct XfsFileContext {
-        pub unix_path: String,
-        pub inode: Mutex<Option<Inode>>,
+        pub file: Arc<OpenFile<Inode>>,
         pub is_dir: bool,
         /// True if this open handle has been marked for delete via
         /// `set_delete`. The actual tombstone is staged in `cleanup`.
@@ -1110,6 +1110,7 @@ mod winfsp_adapter {
     /// Filesystem-wide state shared across all WinFsp callbacks.
     pub struct XfsContext {
         mount: Mount,
+        open_files: OpenFiles<Inode>,
         label: String,
         total_size: u64,
     }
@@ -1121,6 +1122,7 @@ mod winfsp_adapter {
             let total_size = sb.dblocks * u64::from(sb.blocksize);
             Ok(Self {
                 mount,
+                open_files: OpenFiles::default(),
                 label,
                 total_size,
             })
@@ -1252,9 +1254,8 @@ mod winfsp_adapter {
                     let is_dir = entry.is_dir();
                     populate_overlay_file_info(&entry, file_info.as_mut(), read_only);
                     Ok(XfsFileContext {
-                        unix_path,
+                        file: self.open_files.open(unix_path, None),
                         is_dir,
-                        inode: Mutex::new(None),
                         pending_delete: Mutex::new(false),
                     })
                 }
@@ -1263,9 +1264,8 @@ mod winfsp_adapter {
                     populate_file_info(&inode, file_info.as_mut(), read_only);
                     let is_dir = inode.is_dir();
                     Ok(XfsFileContext {
-                        unix_path,
+                        file: self.open_files.open(unix_path, Some(inode)),
                         is_dir,
-                        inode: Mutex::new(Some(inode)),
                         pending_delete: Mutex::new(false),
                     })
                 }
@@ -1284,22 +1284,18 @@ mod winfsp_adapter {
             let read_only = self.is_read_only();
             // Overlay precedence — a write between open and stat must
             // surface the new size / mtime.
-            match self.mount.overlay.lookup(&context.unix_path) {
+            match self.mount.overlay.lookup(&context.file.path()) {
                 OverlayLookup::Hit(entry) => {
                     populate_overlay_file_info(&entry, file_info, read_only);
                     Ok(())
                 }
                 OverlayLookup::Deleted => Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
                 OverlayLookup::Miss => {
-                    let guard = context.inode.lock().unwrap();
-                    let inode = guard
-                        .as_ref()
-                        .ok_or_else(|| {
-                            // Overlay-only handle whose entry vanished
-                            // between `open` and `get_file_info`.
-                            winfsp::FspError::from(STATUS_OBJECT_NAME_NOT_FOUND)
-                        })?
-                        .clone();
+                    let inode = context.file.underlay().ok_or_else(|| {
+                        // Overlay-only handle whose entry vanished
+                        // between `open` and `get_file_info`.
+                        winfsp::FspError::from(STATUS_OBJECT_NAME_NOT_FOUND)
+                    })?;
                     populate_file_info(&inode, file_info, read_only);
                     Ok(())
                 }
@@ -1317,7 +1313,7 @@ mod winfsp_adapter {
             }
             // Overlay-first dispatch: a Hit means the user wrote /
             // created this file, the underlay is bypassed entirely.
-            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.unix_path) {
+            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 let content = match entry.content() {
                     Some(c) => c.to_vec(),
                     None => return Err(STATUS_INVALID_DEVICE_REQUEST.into()),
@@ -1331,15 +1327,13 @@ mod winfsp_adapter {
                 buffer[..take].copy_from_slice(&content[offset as usize..offset as usize + take]);
                 return Ok(take as u32);
             }
-            if let OverlayLookup::Deleted = self.mount.overlay.lookup(&context.unix_path) {
+            if let OverlayLookup::Deleted = self.mount.overlay.lookup(&context.file.path()) {
                 return Err(STATUS_OBJECT_NAME_NOT_FOUND.into());
             }
-            let guard = context.inode.lock().unwrap();
-            let inode = guard
-                .as_ref()
-                .ok_or_else(|| winfsp::FspError::from(STATUS_OBJECT_NAME_NOT_FOUND))?
-                .clone();
-            drop(guard);
+            let inode = context
+                .file
+                .underlay()
+                .ok_or_else(|| winfsp::FspError::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
             if offset >= inode.size {
                 return Err(STATUS_END_OF_FILE.into());
             }
@@ -1384,7 +1378,7 @@ mod winfsp_adapter {
             // for resume-after-marker correctness.
 
             // 1. Build the underlay child set.
-            let underlay_inode = context.inode.lock().unwrap().clone();
+            let underlay_inode = context.file.underlay();
             //
             // A directory the reader cannot list, or a child it cannot
             // read, fails the whole call: reporting an empty or a short
@@ -1395,7 +1389,7 @@ mod winfsp_adapter {
                     self.fs(),
                     &self.mount.overlay,
                     inode,
-                    &context.unix_path,
+                    &context.file.path(),
                 )
                 .map_err(err_to_status)?,
                 None => Vec::new(),
@@ -1405,7 +1399,7 @@ mod winfsp_adapter {
             let mut overlay_pairs: Vec<(String, OverlayEntry)> = Vec::new();
             let mut underlay_names: BTreeSet<String> =
                 underlay_pairs.iter().map(|(n, _)| n.clone()).collect();
-            for (leaf, entry) in self.mount.overlay.iter_dir(&context.unix_path) {
+            for (leaf, entry) in self.mount.overlay.iter_dir(&context.file.path()) {
                 if entry.is_deleted() {
                     continue;
                 }
@@ -1549,9 +1543,8 @@ mod winfsp_adapter {
                 };
                 populate_overlay_file_info(&entry, file_info.as_mut(), read_only);
                 Ok(XfsFileContext {
-                    unix_path,
+                    file: self.open_files.open(unix_path, None),
                     is_dir: true,
-                    inode: Mutex::new(None),
                     pending_delete: Mutex::new(false),
                 })
             } else {
@@ -1564,9 +1557,8 @@ mod winfsp_adapter {
                 };
                 populate_overlay_file_info(&entry, file_info.as_mut(), read_only);
                 Ok(XfsFileContext {
-                    unix_path,
+                    file: self.open_files.open(unix_path, None),
                     is_dir: false,
-                    inode: Mutex::new(None),
                     pending_delete: Mutex::new(false),
                 })
             }
@@ -1593,7 +1585,7 @@ mod winfsp_adapter {
             // overlapping concurrent writes to the same path could lose
             // one of them. WinFsp's per-handle dispatch makes this
             // unlikely in practice (one handle = sequential writes).
-            let (mut content, mode) = self.read_full(&context.unix_path)?;
+            let (mut content, mode) = self.read_full(&context.file.path())?;
             let effective_offset = if write_to_eof {
                 content.len() as u64
             } else {
@@ -1616,8 +1608,8 @@ mod winfsp_adapter {
                     .copy_from_slice(&buffer[..take]);
                 self.mount
                     .overlay
-                    .write_file(&context.unix_path, content, mode);
-                if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.unix_path) {
+                    .write_file(&context.file.path(), content, mode);
+                if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                     populate_overlay_file_info(&entry, file_info, self.is_read_only());
                 }
                 return Ok(take as u32);
@@ -1630,8 +1622,8 @@ mod winfsp_adapter {
                 .copy_from_slice(buffer);
             self.mount
                 .overlay
-                .write_file(&context.unix_path, content, mode);
-            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.unix_path) {
+                .write_file(&context.file.path(), content, mode);
+            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 populate_overlay_file_info(&entry, file_info, self.is_read_only());
             }
             Ok(buffer.len() as u32)
@@ -1648,12 +1640,12 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_INVALID_DEVICE_REQUEST.into());
             }
-            let (mut content, mode) = self.read_full(&context.unix_path)?;
+            let (mut content, mode) = self.read_full(&context.file.path())?;
             content.resize(new_size as usize, 0);
             self.mount
                 .overlay
-                .write_file(&context.unix_path, content, mode);
-            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.unix_path) {
+                .write_file(&context.file.path(), content, mode);
+            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 populate_overlay_file_info(&entry, file_info, self.is_read_only());
             }
             Ok(())
@@ -1677,8 +1669,8 @@ mod winfsp_adapter {
             let buf = vec![0u8; allocation_size.min(0) as usize];
             self.mount
                 .overlay
-                .write_file(&context.unix_path, buf, 0o100644);
-            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.unix_path) {
+                .write_file(&context.file.path(), buf, 0o100644);
+            if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 populate_overlay_file_info(&entry, file_info, self.is_read_only());
             }
             Ok(())
@@ -1711,6 +1703,8 @@ mod winfsp_adapter {
                     "rename: source not found" => STATUS_OBJECT_NAME_NOT_FOUND,
                     _ => STATUS_INVALID_DEVICE_REQUEST,
                 })?;
+            // This handle, and every other one the rename moved.
+            self.open_files.renamed(&from, &to);
             Ok(())
         }
 
@@ -1723,7 +1717,7 @@ mod winfsp_adapter {
             self.ensure_writable()?;
             if delete_file {
                 self.mount
-                    .check_delete(&context.unix_path)
+                    .check_delete(&context.file.path())
                     .map_err(|e| match e {
                         "delete: directory not empty" => STATUS_DIRECTORY_NOT_EMPTY,
                         "delete: not found" => STATUS_OBJECT_NAME_NOT_FOUND,
@@ -1739,7 +1733,7 @@ mod winfsp_adapter {
                 // Checked again: something may have been created in the
                 // directory since `set_delete`. `cleanup` has no status to
                 // answer with, so it is then left as it is.
-                let _ = self.mount.delete_path(&context.unix_path);
+                let _ = self.mount.delete_path(&context.file.path());
             }
         }
 
@@ -1768,13 +1762,13 @@ mod winfsp_adapter {
             // Populate `file_info` with whatever we currently know so
             // the caller's stat snapshot stays consistent.
             let read_only = self.is_read_only();
-            match self.mount.overlay.lookup(&_context.unix_path) {
+            match self.mount.overlay.lookup(&_context.file.path()) {
                 OverlayLookup::Hit(entry) => {
                     populate_overlay_file_info(&entry, file_info, read_only);
                 }
                 OverlayLookup::Miss => {
-                    if let Some(inode) = _context.inode.lock().unwrap().as_ref() {
-                        populate_file_info(inode, file_info, read_only);
+                    if let Some(inode) = _context.file.underlay() {
+                        populate_file_info(&inode, file_info, read_only);
                     }
                 }
                 OverlayLookup::Deleted => return Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
