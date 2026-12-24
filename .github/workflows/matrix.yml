@@ -285,7 +285,7 @@ jobs:
 
       - name: every scenario executed
         shell: bash
-        run: bash scripts/matrix-floor.sh tmp/logs/matrix.log 16
+        run: bash scripts/matrix-floor.sh tmp/logs/matrix.log 17
 
       - name: erofs-win-driver goes back beside it, before it is uninstalled
         if: inputs.installer != ''

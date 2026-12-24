@@ -340,6 +340,28 @@
           "drive": "Z"
         }
       ]
+    },
+    "win-mount-rmdir-full-directory": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "rmdir, without /s, on a directory of 200 files (#72): refused in the words NTFS refuses it in, with every file unchanged. First, in the same mount, a directory whose one file was deleted is removed, so the mount does take deletions.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "win-rmdir-via-mount",
+          "path": "/manyentries",
+          "control_path": "/dir/nested/deep",
+          "drive": "Z"
+        }
+      ]
     }
   }
 }
