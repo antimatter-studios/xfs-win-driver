@@ -7,6 +7,8 @@
 //!
 //! License: GPL-3.0-or-later (see Cargo.toml).
 
+#[cfg(feature = "overlay-sidecar")]
+mod image_file;
 pub mod mount;
 pub mod overlay;
 pub mod probe;

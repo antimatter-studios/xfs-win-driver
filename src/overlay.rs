@@ -29,7 +29,11 @@
 //! adaptation of overlayfs / unionfs / fuse-overlayfs source.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::RwLock;
+
+#[cfg(feature = "overlay-sidecar")]
+use crate::image_file::ImageFile;
 
 /// Per-path overlay state. Each variant carries the full bytes / metadata
 /// the read-side callbacks need so a `Hit` is self-contained — neither
@@ -141,6 +145,10 @@ pub struct Overlay {
     /// Path → overlay state. Paths are stored normalised
     /// (leading `/`, no trailing `/`, `.`/`..` resolved).
     entries: RwLock<BTreeMap<String, OverlayEntry>>,
+    /// The file the overlay lies over, which saving the overlay must not
+    /// replace. `None` for a device, or if there is no underlay.
+    #[cfg(feature = "overlay-sidecar")]
+    image: Option<ImageFile>,
 }
 
 impl Default for Overlay {
@@ -155,7 +163,24 @@ impl Overlay {
     pub fn new() -> Self {
         Self {
             entries: RwLock::new(BTreeMap::new()),
+            #[cfg(feature = "overlay-sidecar")]
+            image: None,
         }
+    }
+
+    /// An empty overlay over the image at `image`, a file or a device.
+    #[cfg_attr(not(feature = "overlay-sidecar"), allow(unused_variables))]
+    pub fn over(image: &Path) -> Self {
+        Self {
+            #[cfg(feature = "overlay-sidecar")]
+            image: ImageFile::new(image),
+            ..Self::new()
+        }
+    }
+
+    #[cfg(feature = "overlay-sidecar")]
+    pub(crate) fn image(&self) -> Option<&ImageFile> {
+        self.image.as_ref()
     }
 
     /// Number of paths covered by the overlay (positive entries +
