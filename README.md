@@ -81,7 +81,7 @@ xfs mount <image> --drive X: --scratch-sidecar changes.json    # archive writes 
 
 Then browse `X:` in Explorer, or `Get-ChildItem X:\`, etc. Ctrl-C to unmount.
 
-Watch mode (foreground variant of the service, useful for dev / debugging):
+Watch mode (Windows only; foreground variant of the service, useful for dev / debugging):
 
 ```
 xfs watch                                  # foreground; logs each arrival
@@ -242,7 +242,7 @@ This requires WinFsp installed and runs only on Windows. (The `--ignored` test c
 
 ## License
 
-GPL-3.0-or-later — inherited from the WinFsp Rust bindings link line. The CLI subcommands that don't link winfsp (`info`, `ls`, `cat`, `watch`) work cross-platform and could be relicensed if split out, but the single-license declaration keeps the distribution unit simple.
+GPL-3.0-or-later — inherited from the WinFsp Rust bindings link line. The CLI subcommands that don't link winfsp (`info`, `ls`, `cat`) work cross-platform and could be relicensed if split out, but the single-license declaration keeps the distribution unit simple. `watch` doesn't link winfsp either, but it works only on Windows.
 
 The underlying [rust-fs-xfs](https://github.com/antimatter-studios/rust-fs-xfs) library (crate `rust-fs-xfs`) is **MIT** — one-way compatible (MIT flows cleanly into GPL-3 distributions). All transitive dependencies are permissive (MIT / Apache-2 / BSD / Zlib / 0BSD); no GPL/LGPL pulled in. A pre-distribution IP audit confirms the cleanroom posture.
 
