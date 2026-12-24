@@ -423,7 +423,11 @@ impl Mount {
             OverlayLookup::Hit(entry) => (true, entry.is_dir()),
             OverlayLookup::Miss => match self.fs.lookup_path(to) {
                 Ok(inode) => (true, inode.is_dir()),
-                Err(_) => (false, false),
+                // Only these say the image does not have the name. The
+                // second is its answer below a file, whose place a staged
+                // directory may have taken.
+                Err(fs_xfs::Error::NotFound | fs_xfs::Error::NotADirectory) => (false, false),
+                Err(_) => return Err("underlay read error"),
             },
         };
         if dest_exists && !replace_if_exists {
