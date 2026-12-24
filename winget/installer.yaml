@@ -8,13 +8,13 @@ InstallModes:
   - silent
   - silentWithProgress
 UpgradeBehavior: install
-ReleaseDate: 2026-05-08
+ReleaseDate: 2026-12-24
 Installers:
   - Architecture: arm64
     InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.0/xfs-win-driver-0.1.0-arm64-Setup.exe
-    InstallerSha256: 5CDA072B13625F877BA8866052DFC46E7C4F348958E3164D3E45E7047311F8AA
+    InstallerSha256: D7241B7F7A8CD8B2809820F0EDC9835C41CC6141E619630BA785B1B50D09CFAB
   - Architecture: x64
     InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.0/xfs-win-driver-0.1.0-x64-Setup.exe
-    InstallerSha256: BEBC7A8782B645008DB44AEFB972B715BE6E25F077B158D144836D0A32B1BC1A
+    InstallerSha256: B9B6538E87EF7AB9CB99C8EFB480D99CB4EE25F31B39AAB0F54E8E3648BD82AE
 ManifestType: installer
 ManifestVersion: 1.6.0
