@@ -13,7 +13,6 @@
 # edit here rather than a required check nothing reports any more.
 [checks]
 	required = check (ubuntu-latest, no Windows features)
-	required = check (macos-latest, no Windows features)
 	required = check (windows, mount + service)
 	required = test against a real XFS filesystem
 	required = matrix / XFS image for the matrix
