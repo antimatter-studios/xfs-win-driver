@@ -92,6 +92,14 @@ host = "vm"
 command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/vm/win-replace-directory-via-mount.ps1' -HarnessRoot '{vm.harness_root}' -BinaryCmd '{vm.workdir}/target/release/xfs.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}:' -ReadyLine 'xfs mounted at' -Drive '{step.drive}' -From '{step.from}' -To '{step.to}' -ControlFrom '{step.control_from}' -ControlTo '{step.control_to}'"
 expect_exit = 0
 
+[ops.win-rename-open-file-via-mount]
+# This repository's op: a handle open across a rename of its file, or of a
+# directory above it, still reads, queries and deletes that file (#74). The
+# mount is writable.
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/vm/win-rename-open-file-via-mount.ps1' -HarnessRoot '{vm.harness_root}' -BinaryCmd '{vm.workdir}/target/release/xfs.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}:' -ReadyLine 'xfs mounted at' -Drive '{step.drive}' -Path '{step.path}' -From '{step.from}' -To '{step.to}'"
+expect_exit = 0
+
 [mount]
 command    = "{binary} mount {image} --drive {drive} {extra}"
 ready_line = "xfs mounted at"

@@ -340,6 +340,52 @@
           "drive": "Z"
         }
       ]
+    },
+    "win-mount-rename-open-file": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "A file is renamed through one of two handles open on it (#74): both still read it and give its size, and a delete through the first removes it at its new path. The same calls on NTFS are the reference.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "win-rename-open-file-via-mount",
+          "path": "/pattern.bin",
+          "from": "/pattern.bin",
+          "to": "/renamed.bin",
+          "drive": "Z"
+        }
+      ]
+    },
+    "win-mount-rename-above-open-file": {
+      "status": "pending",
+      "image": "xfs-content.img",
+      "_attempts": [],
+      "_notes": "A directory is renamed while a file in it is open (#74): either the file's handles follow it, or the rename is refused, the handles still work, and the same rename succeeds once they are closed. The same calls on NTFS are the reference.",
+      "recipe": [
+        {
+          "op": "build-xfs-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/xfs-content.img",
+          "dest": "{vm.workdir}/xfs-content.img"
+        },
+        {
+          "op": "win-rename-open-file-via-mount",
+          "path": "/dir/one.txt",
+          "from": "/dir",
+          "to": "/renamed",
+          "drive": "Z"
+        }
+      ]
     }
   }
 }
