@@ -287,6 +287,13 @@ jobs:
           XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
         run: cargo test --locked --no-default-features --features overlay-sidecar --test release_has_sidecar
 
+      # A rename onto a name whose lookup fails for damage is refused (#77).
+      # It needs the feature, and fails, not skips, without the fixture.
+      - name: An unreadable destination is not a free name
+        env:
+          XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
+        run: cargo test --locked --no-default-features --features overlay-sidecar --test unreadable_destination
+
   # The half that only exists on Windows, and the reason this file is
   # worth its runtime.
   windows:
