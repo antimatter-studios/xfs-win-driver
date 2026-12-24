@@ -222,5 +222,6 @@ umount "$MNT"
 trap - EXIT
 rmdir "$MNT"
 
+check_image "$WITHLINK"
 echo "built $WITHLINK"
 ls -la "$WITHLINK"
