@@ -37,7 +37,7 @@ env_prefix = "$env:LIBCLANG_PATH = 'C:\\Program Files\\LLVM\\bin';"
 
 [run]
 image_dir = "${HOST_IMAGE_DIR:-diskimages}"
-vm_build_command = "cargo build --release --features mount"
+vm_build_command = "cargo build --release --features mount,overlay-sidecar"
 
 # ── Image ────────────────────────────────────────────────────────────────
 
@@ -105,6 +105,20 @@ expect_exit = 0
 # mount is writable.
 host = "vm"
 command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/vm/win-rename-open-file-via-mount.ps1' -HarnessRoot '{vm.harness_root}' -BinaryCmd '{vm.workdir}/target/release/xfs.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}:' -ReadyLine 'xfs mounted at' -Drive '{step.drive}' -Path '{step.path}' -From '{step.from}' -To '{step.to}'"
+expect_exit = 0
+
+# ── The --scratch-sidecar dismount policy (this repository's own ops) ─────
+
+[ops.xfs-sidecar-dismount]
+# Mounts, changes files, unmounts with Ctrl-C: the policy runs only on a
+# dismount the driver sees, never on the taskkill the harness's ops end with.
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/fs-windows-test-harness/xfs-sidecar-dismount.ps1' -Binary '{vm.workdir}/target/release/xfs.exe' -Image '{vm.workdir}/{scenario.image}' -Drive '{step.drive}' -Sidecar '{vm.workdir}/xfs-sidecar.json'"
+expect_exit = 0
+
+[ops.xfs-sidecar-verify]
+host = "host"
+command = "python3 scripts/fs-windows-test-harness/verify-sidecar.py {image_dir}/{run_id}/xfs-sidecar.json"
 expect_exit = 0
 
 [mount]
