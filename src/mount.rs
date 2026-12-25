@@ -150,6 +150,26 @@ pub struct Mount {
 // `Filesystem` is `Send + Sync` (it holds an `Arc<dyn BlockRead>`),
 // so `Mount` is too — no manual unsafe impls needed.
 
+/// Why a create at a path was refused before anything was staged.
+#[derive(Debug)]
+pub enum CreateError {
+    /// A file or directory already has that name.
+    Exists,
+    /// Looking up the name in the image failed, and not because it is
+    /// absent: the volume is damaged or the device refused a read.
+    Underlay(fs_xfs::Error),
+}
+
+impl CreateError {
+    /// The NTSTATUS the WinFsp `create` callback returns for this refusal.
+    pub fn ntstatus(&self) -> i32 {
+        match self {
+            CreateError::Exists => ntstatus::OBJECT_NAME_COLLISION,
+            CreateError::Underlay(err) => ntstatus_for(err),
+        }
+    }
+}
+
 impl Mount {
     /// Open an XFS image. `partition` selects a 1-indexed partition
     /// in a whole-disk image; `None` or `Some(0)` means "treat `image`
@@ -356,6 +376,41 @@ impl Mount {
         };
         content.resize(new_size as usize, 0);
         self.overlay.write_file(unix_path, content, mode);
+        Ok(())
+    }
+
+    /// Create a file or directory at `unix_path`, staged in the overlay.
+    ///
+    /// A name is free only when the overlay has no entry for it (or a
+    /// tombstone) and the image's lookup either finds nothing or answers
+    /// `NotFound` or `NotADirectory`. Any other lookup failure refuses the
+    /// create with that error, so a damaged or unreadable name is never
+    /// mistaken for a free one. Nothing is staged unless the name is free.
+    ///
+    /// This lived inside the `cfg(windows)` WinFsp `create` callback, where
+    /// nothing off Windows could reach it. The callback now calls this.
+    pub fn create_path(
+        &self,
+        unix_path: &str,
+        is_dir: bool,
+    ) -> std::result::Result<(), CreateError> {
+        match self.overlay.lookup(unix_path) {
+            OverlayLookup::Hit(_) => return Err(CreateError::Exists),
+            OverlayLookup::Deleted => {}
+            OverlayLookup::Miss => match self.fs.lookup_path(unix_path) {
+                Ok(_) => return Err(CreateError::Exists),
+                // Only these say the image does not have the name. The
+                // second is its answer below a file, whose place a staged
+                // directory may have taken.
+                Err(fs_xfs::Error::NotFound | fs_xfs::Error::NotADirectory) => {}
+                Err(err) => return Err(CreateError::Underlay(err)),
+            },
+        }
+        if is_dir {
+            self.overlay.create_dir(unix_path, 0o040755);
+        } else {
+            self.overlay.create_file(unix_path, Vec::new(), 0o100644);
+        }
         Ok(())
     }
 
@@ -771,6 +826,8 @@ fn write_sidecar(_overlay: &Overlay, path: &Path) -> Result<()> {
 pub mod ntstatus {
     /// `STATUS_OBJECT_NAME_NOT_FOUND`.
     pub const OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+    /// `STATUS_OBJECT_NAME_COLLISION`.
+    pub const OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
     /// `STATUS_INVALID_DEVICE_REQUEST`.
     pub const INVALID_DEVICE_REQUEST: i32 = 0xC000_0010_u32 as i32;
     /// `STATUS_IO_DEVICE_ERROR`: the request failed because the device
@@ -1080,6 +1137,7 @@ mod winfsp_adapter {
     const _: () = {
         use windows::Win32::Foundation::{STATUS_FILE_CORRUPT_ERROR, STATUS_IO_DEVICE_ERROR};
         assert!(STATUS_OBJECT_NAME_NOT_FOUND.0 == super::ntstatus::OBJECT_NAME_NOT_FOUND);
+        assert!(STATUS_OBJECT_NAME_COLLISION.0 == super::ntstatus::OBJECT_NAME_COLLISION);
         assert!(STATUS_INVALID_DEVICE_REQUEST.0 == super::ntstatus::INVALID_DEVICE_REQUEST);
         assert!(STATUS_IO_DEVICE_ERROR.0 == super::ntstatus::IO_ERROR);
         assert!(STATUS_FILE_CORRUPT_ERROR.0 == super::ntstatus::FILE_CORRUPT_ERROR);
@@ -1522,21 +1580,14 @@ mod winfsp_adapter {
             self.ensure_writable()?;
             let unix_path = winpath_to_unix(file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
 
-            // Reject if the path already exists (overlay or underlay).
-            match self.mount.overlay.lookup(&unix_path) {
-                OverlayLookup::Hit(_) => return Err(STATUS_OBJECT_NAME_COLLISION.into()),
-                OverlayLookup::Deleted | OverlayLookup::Miss => {}
-            }
-            if matches!(self.mount.overlay.lookup(&unix_path), OverlayLookup::Miss)
-                && self.fs().lookup_path(&unix_path).is_ok()
-            {
-                return Err(STATUS_OBJECT_NAME_COLLISION.into());
-            }
-
             let is_dir = (file_attributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+            // The name-free decision and the staging live outside this
+            // adapter, so `Mount::create_path` is tested off Windows.
+            self.mount.create_path(&unix_path, is_dir).map_err(|e| {
+                winfsp::FspError::from(windows::Win32::Foundation::NTSTATUS(e.ntstatus()))
+            })?;
             let read_only = self.is_read_only();
             if is_dir {
-                self.mount.overlay.create_dir(&unix_path, 0o040755);
                 let entry = match self.mount.overlay.lookup(&unix_path) {
                     OverlayLookup::Hit(e) => e,
                     _ => return Err(STATUS_INVALID_DEVICE_REQUEST.into()),
@@ -1548,9 +1599,6 @@ mod winfsp_adapter {
                     pending_delete: Mutex::new(false),
                 })
             } else {
-                self.mount
-                    .overlay
-                    .create_file(&unix_path, Vec::new(), 0o100644);
                 let entry = match self.mount.overlay.lookup(&unix_path) {
                     OverlayLookup::Hit(e) => e,
                     _ => return Err(STATUS_INVALID_DEVICE_REQUEST.into()),
