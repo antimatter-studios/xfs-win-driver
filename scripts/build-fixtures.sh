@@ -37,11 +37,36 @@ command -v xfs_repair >/dev/null || {
   echo "xfs_repair not found. Install xfsprogs (Linux): no image is left unchecked." >&2
   exit 1
 }
+command -v losetup >/dev/null || {
+  echo "losetup not found. Install util-linux (Linux): it says when an image is really unmounted." >&2
+  exit 1
+}
 [ "$(id -u)" = 0 ] || { echo "must run as root: the image has to be mounted to populate it" >&2; exit 1; }
+
+# wait_unmounted IMAGE: return once the kernel is done with IMAGE; fail,
+# naming it, when that takes longer than UNMOUNT_WAIT seconds.
+#
+# umount returning is not the end of the filesystem. A process that took a
+# copy of the mount into its own mount namespace keeps it mounted, with its
+# log dirty, until that copy goes too (#81). The loop device tells: the
+# kernel detaches it from the image after the last unmount has written
+# everything. Call this after the rmdir, which drops the copies nobody is
+# using.
+UNMOUNT_WAIT=15
+wait_unmounted() {
+  local loop deadline=$((SECONDS + UNMOUNT_WAIT))
+  while loop=$(losetup -j "$1") || exit 1; [ -n "$loop" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "$(basename "$1"): still mounted $UNMOUNT_WAIT seconds after umount; a process in another mount namespace is using it ($loop)" >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+}
 
 # check_image IMAGE: fail, naming IMAGE, unless xfs_repair finds it clean.
 #
-# Every image goes through this once it is unmounted. xfs-content.img once
+# Every image goes through this once wait_unmounted has returned. xfs-content.img once
 # came out with an empty root directory and this script still succeeded, so
 # the first thing to notice was the Windows matrix (#79). Why it was damaged
 # is not known, so a damaged image is reported and never quietly rebuilt.
@@ -114,6 +139,7 @@ umount "$MNT"
 trap - EXIT
 rmdir "$MNT"
 
+wait_unmounted "$IMG"
 check_image "$IMG"
 echo "built $IMG"
 ls -la "$IMG"
@@ -175,6 +201,7 @@ umount "$MNT"
 trap - EXIT
 rmdir "$MNT"
 
+wait_unmounted "$DEEP"
 check_image "$DEEP"
 
 # The image is only worth having if the tree really is two levels deep.
@@ -222,6 +249,7 @@ umount "$MNT"
 trap - EXIT
 rmdir "$MNT"
 
+wait_unmounted "$WITHLINK"
 check_image "$WITHLINK"
 echo "built $WITHLINK"
 ls -la "$WITHLINK"
