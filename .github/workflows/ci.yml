@@ -319,6 +319,13 @@ jobs:
           XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
         run: cargo test --locked --no-default-features --features overlay-sidecar --test unreadable_destination
 
+      # Creating at a name whose lookup fails for damage is refused (#84).
+      # It needs the feature, and fails, not skips, without the fixture.
+      - name: An unreadable name is not free for create
+        env:
+          XFS_TEST_IMAGE: ${{ github.workspace }}/.fixtures/xfs-content.img
+        run: cargo test --locked --no-default-features --features overlay-sidecar --test unreadable_create
+
   # The half that only exists on Windows, and the reason this file is
   # worth its runtime.
   windows:
