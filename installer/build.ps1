@@ -114,6 +114,7 @@ $ExePath = (Resolve-Path $ExePath).Path
 # e_lfanew is "PE\0\0" (4 bytes), then IMAGE_FILE_HEADER whose first field
 # (2 bytes, LE) is Machine. 0x14C = x86, 0x8664 = x64, 0xAA64 = arm64.
 # ----------------------------------------------------------------------------
+$machine = $null
 try {
     $fs = [IO.File]::OpenRead($ExePath)
     try {
@@ -124,20 +125,22 @@ try {
             if ($eLfanew -gt 0 -and ($eLfanew + 6) -lt $n -and
                 $buf[$eLfanew] -eq 0x50 -and $buf[$eLfanew+1] -eq 0x45) {
                 $machine = [BitConverter]::ToUInt16($buf, $eLfanew + 4)
-                $detected = switch ($machine) {
-                    0x14C   { 'x86'   }
-                    0x8664  { 'x64'   }
-                    0xAA64  { 'arm64' }
-                    default { ('unknown(0x{0:X4})' -f $machine) }
-                }
-                if ($detected -ne $Arch) {
-                    throw "ExePath PE Machine = $detected but -Arch = $Arch. The binary will not run on the target CPU."
-                }
             }
         }
     } finally { $fs.Close() }
 } catch {
     Write-Warning "PE-header sniff of $ExePath failed: $_"
+}
+if ($null -ne $machine) {
+    $detected = switch ($machine) {
+        0x14C   { 'x86'   }
+        0x8664  { 'x64'   }
+        0xAA64  { 'arm64' }
+        default { ('unknown(0x{0:X4})' -f $machine) }
+    }
+    if ($detected -ne $Arch) {
+        throw "ExePath PE Machine = $detected but -Arch = $Arch. The binary will not run on the target CPU."
+    }
 }
 
 # ----------------------------------------------------------------------------
