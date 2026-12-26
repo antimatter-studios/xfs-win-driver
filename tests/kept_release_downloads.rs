@@ -98,8 +98,9 @@ fn publish(api: &Path, digest: Option<&str>) {
     fs::create_dir_all(api).expect("create the API directory");
     let mingw = |tag: &str, pre| {
         let x64 = format!("llvm-mingw-{tag}-ucrt-x86_64.zip");
+        let x86 = format!("llvm-mingw-{tag}-ucrt-i686.zip");
         let arm = format!("llvm-mingw-{tag}-ucrt-aarch64.zip");
-        release("mstorsjo/llvm-mingw", tag, pre, &[&x64, &arm], digest)
+        release("mstorsjo/llvm-mingw", tag, pre, &[&x64, &x86, &arm], digest)
     };
     let clang = |version: &str, pre, arches: &[&str]| {
         let files: Vec<String> = arches
@@ -198,8 +199,9 @@ fn said(out: &Output) -> String {
 
 /// The architectures the jobs build for, and the newest versions the
 /// stand-in API has for each.
-const ARCHES: [(&str, [&str; 2]); 2] = [
+const ARCHES: [(&str, [&str; 2]); 3] = [
     ("x86_64", ["20990102", "99.1.7"]),
+    ("i686", ["20990102", "99.1.7"]),
     ("aarch64", ["20990102", "99.1.8"]),
 ];
 
