@@ -16,5 +16,8 @@ Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.0/xfs-win-driver-0.1.0-x64-Setup.exe
     InstallerSha256: B9B6538E87EF7AB9CB99C8EFB480D99CB4EE25F31B39AAB0F54E8E3648BD82AE
+  - Architecture: x86
+    InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.0/xfs-win-driver-0.1.0-x86-Setup.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: installer
 ManifestVersion: 1.6.0

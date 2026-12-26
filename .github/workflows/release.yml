@@ -1,7 +1,7 @@
 # Build + attach Setup.exe / MSI to a GitHub Release on every `v*` tag,
-# for both x86_64 and aarch64 Windows. Uses native runners per arch
-# (windows-latest = x64, windows-11-arm = arm64) so we don't have to
-# fight cross-compilation against the gnullvm toolchain.
+# for x86_64, x86 and aarch64 Windows. x64 and x86 run on windows-latest;
+# arm64 runs on windows-11-arm. LLVM-MinGW is resolved to the newest
+# release at run time and the version used is recorded in the job summary.
 #
 # Manual trigger via workflow_dispatch is wired so a maintainer can
 # rerun the matrix without bumping a tag (handy for fixing a release
@@ -35,22 +35,20 @@ jobs:
           - arch: x64
             runner: windows-latest
             rust_target: x86_64-pc-windows-gnullvm
-            llvm_mingw_archive: llvm-mingw-20260421-ucrt-x86_64.zip
+            llvm_mingw_archive: ucrt-x86_64
+          - arch: x86
+            runner: windows-latest
+            rust_target: i686-pc-windows-gnullvm
+            llvm_mingw_archive: ucrt-i686
           - arch: arm64
             runner: windows-11-arm
             rust_target: aarch64-pc-windows-gnullvm
-            llvm_mingw_archive: llvm-mingw-20260421-ucrt-aarch64.zip
+            llvm_mingw_archive: ucrt-aarch64
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       id-token: write
       attestations: write
-    env:
-      LLVM_MINGW_VER: 20260421
-      # Pin -- bumping requires verifying winfsp-rs still builds cleanly
-      # against the toolchain. The same archives are what
-      # MartinStorsjo.LLVM-MinGW.UCRT installs via winget; we fetch
-      # them directly to avoid winget's interactive prompts.
 
     steps:
       - uses: actions/checkout@v4
@@ -108,12 +106,34 @@ jobs:
 
       - name: install LLVM-MinGW (gnullvm toolchain, ${{ matrix.arch }})
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # LLVM-MinGW provides the gnullvm runtime + sysroot. Its
           # standalone GitHub-release zip does NOT ship libclang.dll
           # (only clang.exe and friends), so libclang for bindgen is
           # installed via a separate step below.
-          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/${{ env.LLVM_MINGW_VER }}/${{ matrix.llvm_mingw_archive }}"
+          #
+          # The newest release is resolved at run time and the version
+          # used is recorded, never pinned (#90). The same archives are
+          # what MartinStorsjo.LLVM-MinGW.UCRT installs via winget; we
+          # fetch them directly to avoid winget's interactive prompts.
+          $headers = @{
+            'User-Agent' = 'xfs-win-driver-release'
+            'Accept' = 'application/vnd.github+json'
+          }
+          if ($env:GH_TOKEN) { $headers['Authorization'] = "Bearer $($env:GH_TOKEN)" }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest' -Headers $headers
+          $ver = $release.tag_name
+          if (-not $ver) { throw "the newest LLVM-MinGW release has no tag" }
+          $archive = "llvm-mingw-$ver-${{ matrix.llvm_mingw_archive }}.zip"
+          if (-not ($release.assets | Where-Object { $_.name -eq $archive })) {
+            throw "the newest LLVM-MinGW release $ver has no $archive"
+          }
+          $line = "LLVM-MinGW $ver ($archive)"
+          Write-Host $line
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $line
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/$archive"
           $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
           Invoke-WebRequest -Uri $url -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\llvm-mingw" -Force
@@ -150,7 +170,7 @@ jobs:
           wix --version
 
       - name: patch fsctl.h for x86 MSVC-compat _ReadWriteBarrier collision
-        if: matrix.arch == 'x64'
+        if: matrix.arch != 'arm64'
         shell: pwsh
         run: |
           # Background: clang's MSVC compatibility (auto-enabled by the
@@ -292,17 +312,22 @@ jobs:
           path: dist/verify-silent.log
           if-no-files-found: ignore
 
-  # THE INSTALLED MATRIX (#7): the x64 installer this run built, installed
-  # silently, the whole matrix run against the xfs.exe it installed, then
-  # uninstalled and checked gone. arm64 is built and installed by the build
-  # job above; a hosted arm64 runner has no WinFsp mount to run the matrix
-  # through yet.
+  # THE INSTALLED MATRIX (#7): the x64 and x86 installers this run built,
+  # installed silently, the whole matrix run against the xfs.exe each
+  # installed, then uninstalled and checked gone. arm64 is built and
+  # installed by the build job above; a hosted arm64 runner has no WinFsp
+  # mount to run the matrix through yet.
   installed-matrix:
-    name: matrix against the installed driver
+    name: matrix against the installed driver (${{ matrix.arch }})
     needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
     uses: ./.github/workflows/matrix.yml
     with:
-      installer: xfs-win-driver-x64
+      installer: xfs-win-driver-${{ matrix.arch }}
+      arch: ${{ matrix.arch }}
 
   # Attached from here, after the installed run, and never from the build:
   # a tag whose installed driver fails the matrix publishes nothing. The
