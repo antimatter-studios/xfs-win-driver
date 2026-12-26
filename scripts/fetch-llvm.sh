@@ -3,7 +3,7 @@
 # fetch-llvm.sh -- the newest LLVM-MinGW and LLVM for a Windows runner, each
 # verified, recorded and kept in tmp/kept-downloads by fetch-newest.sh.
 #
-#   fetch-llvm.sh x86_64|aarch64
+#   fetch-llvm.sh x86_64|aarch64|i686
 #
 # LLVM-MinGW gives the gnullvm runtime and sysroot, and goes on PATH. Its zip
 # has no libclang.dll, so bindgen's libclang comes from LLVM, with the clang.exe
@@ -11,8 +11,8 @@
 set -euo pipefail
 
 case "${1:-}" in
-    x86_64 | aarch64) ;;
-    *) echo "usage: fetch-llvm.sh x86_64|aarch64" >&2; exit 2 ;;
+    x86_64 | aarch64 | i686) ;;
+    *) echo "usage: fetch-llvm.sh x86_64|aarch64|i686" >&2; exit 2 ;;
 esac
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 kept=tmp/kept-downloads

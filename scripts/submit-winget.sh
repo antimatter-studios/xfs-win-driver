@@ -98,5 +98,6 @@ base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version"
 MSYS2_ARG_CONV_EXCL='*' "$exe" update "$package" \
     --version "$version" \
     --urls "$base/xfs-win-driver-$version-x64-Setup.exe|x64" \
+    "$base/xfs-win-driver-$version-x86-Setup.exe|x86" \
     "$base/xfs-win-driver-$version-arm64-Setup.exe|arm64" \
     --submit --token "$WINGET_TOKEN"

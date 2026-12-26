@@ -1,13 +1,13 @@
 # Release checklist: the real-device check
 
-The release workflow has already installed this version's x64 installer
-silently on a clean runner, run the whole Windows matrix against the
-installed `xfs.exe` through WinFsp, and uninstalled it, checking nothing
-was left behind. What a runner cannot do is below: a real machine, a real
-disk, and a person looking at Explorer. Tick each item before announcing
-the release.
+The release workflow has already installed this version's x64 and x86
+installers silently on clean runners, run the whole Windows matrix against
+each installed `xfs.exe` through WinFsp, and uninstalled them, checking
+nothing was left behind. What a runner cannot do is below: a real machine,
+a real disk, and a person looking at Explorer. Tick each item before
+announcing the release.
 
-## On a real Windows machine (x64, and arm64 if one is to hand)
+## On a real Windows machine (x64 and x86, and arm64 if one is to hand)
 
 - [ ] `winget install AntimatterStudios.xfs-win-driver` (or the
       Setup.exe from this release) installs without a prompt beyond UAC.

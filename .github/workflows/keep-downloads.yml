@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        llvm_arch: [x86_64, aarch64]
+        llvm_arch: [x86_64, i686, aarch64]
     steps:
       - uses: actions/checkout@v4
 
