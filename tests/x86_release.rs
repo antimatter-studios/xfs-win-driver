@@ -125,6 +125,28 @@ fn the_installer_accepts_x86_and_rejects_a_mismatched_pe_machine() {
 }
 
 #[test]
+fn a_mismatched_pe_machine_is_refused_after_the_sniff_catch() {
+    let build = read("installer/build.ps1");
+    let sniff = build
+        .split("# PE-sniff $ExePath")
+        .nth(1)
+        .expect("build.ps1 has no PE-header sniff")
+        .split("# Pull version out")
+        .next()
+        .expect("the PE-header sniff has no end");
+    let catch = sniff
+        .find("} catch {")
+        .expect("the PE-header sniff does not catch a read error");
+    let refuse = sniff
+        .find("throw \"ExePath PE Machine")
+        .expect("build.ps1 does not throw on a mismatched PE machine");
+    assert!(
+        refuse > catch,
+        "the PE machine mismatch is thrown inside the try and its catch turns it into a warning:\n{sniff}"
+    );
+}
+
+#[test]
 fn the_verify_scripts_know_where_x86_installs() {
     for script in [
         "installer/verify-silent.ps1",
