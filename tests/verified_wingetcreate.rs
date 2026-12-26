@@ -243,6 +243,7 @@ fn the_published_wingetcreate_submits_the_version() {
         "1.2.3".to_string(),
         "--urls".to_string(),
         format!("{base}-x64-Setup.exe|x64"),
+        format!("{base}-x86-Setup.exe|x86"),
         format!("{base}-arm64-Setup.exe|arm64"),
         "--submit".to_string(),
         "--token".to_string(),

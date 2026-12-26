@@ -32,7 +32,7 @@ Released as a pre-release: [v0.1.0](https://github.com/antimatter-studios/xfs-wi
 - [x] **`XfsWatcher` SCM service** — subscribes to disk-class arrivals (`GUID_DEVINTERFACE_DISK`), walks the partition table, probes each partition for the XFS superblock magic (`XFSB`, at offset 0), and asks WinFsp.Launcher to spawn a per-partition mount in the active console session
 - [x] **Right-click .img → Mount as xfs** verb registered under `HKCR\SystemFileAssociations\.img`
 - [x] **MSI + Burn bundle** that auto-installs WinFsp if missing
-- [x] **x64 + arm64 Setup.exe** built per release tag by GH Actions (`.github/workflows/release.yml`)
+- [x] **x64, x86 + arm64 Setup.exe** built per release tag by GH Actions (`.github/workflows/release.yml`)
 - [x] 31 tests passing (8 backend + 14 overlay unit + 9 integration)
 
 Shipped in v0.1.0:
@@ -51,7 +51,7 @@ Out of scope (intentionally):
 
 ## Install (end users)
 
-Once released, download `xfs-win-driver-<ver>-<arch>-Setup.exe` (`arch` is `x64` or `arm64`) from [Releases](https://github.com/antimatter-studios/xfs-win-driver/releases), run it, accept the GPL-3 prompt. The installer:
+Once released, download `xfs-win-driver-<ver>-<arch>-Setup.exe` (`arch` is `x64`, `x86` or `arm64`) from [Releases](https://github.com/antimatter-studios/xfs-win-driver/releases), run it, accept the GPL-3 prompt. The installer:
 
 - chains the WinFsp MSI if WinFsp isn't already installed,
 - drops `xfs.exe` and `Mount-Xfs.ps1` into `C:\Program Files\xfs-win-driver\`,
@@ -148,7 +148,7 @@ The platform plumbing was extracted into [winfsp-fs-skeleton](https://github.com
 | `device` — `BlockSource` + sector-aligned `FileSource` | [`src/overlay.rs`](./src/overlay.rs) — in-memory R/W overlay layer |
 | `probe` — drive-letter selection, `GUID_DEVINTERFACE_DISK`, `DEV_BROADCAST_DEVICEINTERFACE_W` parsing | |
 | `templates/installer/` — WiX MSI + Burn shapes | [`installer/`](./installer/) — XFS-customised copies of the templates |
-| `templates/release.yml` — GH Actions x64 + arm64 build matrix | [`.github/workflows/release.yml`](./.github/workflows/release.yml) |
+| `templates/release.yml` — GH Actions x64 + x86 + arm64 build matrix | [`.github/workflows/release.yml`](./.github/workflows/release.yml) |
 | `templates/winget/` — manifest skeleton | [`winget/`](./winget/) |
 
 The public seam is one trait + four constants:
@@ -216,7 +216,9 @@ After `cargo build --release --features mount` finishes:
 installer\build.ps1 -ExePath target\release\xfs.exe -Arch arm64
 ```
 
-Produces `dist\xfs-win-driver-<ver>-arm64.msi` and `dist\xfs-win-driver-<ver>-arm64-Setup.exe`. The script PE-sniffs `-ExePath` to catch arch mismatches before WiX does.
+Produces `dist\xfs-win-driver-<ver>-arm64.msi` and `dist\xfs-win-driver-<ver>-arm64-Setup.exe`. The script PE-sniffs `-ExePath` to catch arch mismatches before WiX does. For 32-bit Windows use `-Arch x86` (built for `i686-pc-windows-gnullvm`).
+
+`x86` installs under `Program Files (x86)`; `x64` and `arm64` install under `Program Files`.
 
 ## Testing
 

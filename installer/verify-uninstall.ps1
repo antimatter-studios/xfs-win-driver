@@ -28,13 +28,21 @@ param(
 
   [int]$TimeoutSeconds = 240,
 
-  [string]$InstallDir = (Join-Path $env:ProgramFiles 'xfs-win-driver')
+  [string]$InstallDir
 )
 
 $ErrorActionPreference = 'Stop'
 
 if (-not (Test-Path $SetupPath)) {
   throw "Setup.exe not found at: $SetupPath"
+}
+
+if (-not $InstallDir) {
+  # An x86 package installs under Program Files (x86); x64 and arm64 use
+  # Program Files. The Setup.exe name carries the architecture.
+  $isX86 = (Split-Path -Leaf $SetupPath) -match '-x86-Setup\.exe$'
+  $programFiles = if ($isX86) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
+  $InstallDir = Join-Path $programFiles 'xfs-win-driver'
 }
 
 $logPath = Join-Path ([System.IO.Path]::GetDirectoryName((Resolve-Path $SetupPath))) 'verify-uninstall.log'

@@ -40,11 +40,14 @@
 .PARAMETER Arch
   Target architecture for the MSI + bundle. Must match the embedded
   xfs.exe:
-    x64    -- built with target `x86_64-pc-windows-msvc`   (Machine 0x8664)
+    x64    -- built with target `x86_64-pc-windows-gnullvm` (Machine 0x8664)
+    x86    -- built with target `i686-pc-windows-gnullvm`   (Machine 0x14C)
     arm64  -- built with target `aarch64-pc-windows-gnullvm` (Machine 0xAA64)
   A mismatch (e.g. arm64 xfs.exe in an x64-templated MSI) installs but
   silently fails on the wrong host CPU. The script PE-sniffs $ExePath at
-  startup and warns on disagreement. Default: x64.
+  startup and refuses a disagreement. Default: x64.
+  x86 installs under `Program Files (x86)` and uses WiX's
+  `ProgramFilesFolder`; x64 and arm64 use `ProgramFiles64Folder`.
 
 .EXAMPLE
   installer\build.ps1 -ExePath target\release\xfs.exe
@@ -68,7 +71,7 @@ param(
     [switch]$MsiOnly,
 
     [Parameter()]
-    [ValidateSet('x64','arm64')]
+    [ValidateSet('x64','arm64','x86')]
     [string]$Arch = 'x64'
 )
 
@@ -106,11 +109,12 @@ if (-not (Test-Path $ExePath)) {
 $ExePath = (Resolve-Path $ExePath).Path
 
 # ----------------------------------------------------------------------------
-# PE-sniff $ExePath and warn if its IMAGE_FILE_HEADER.Machine disagrees with
-# -Arch. Layout: bytes [0x3C..0x3F] = e_lfanew (offset to PE header). At
+# PE-sniff $ExePath and reject if its IMAGE_FILE_HEADER.Machine disagrees
+# with -Arch. Layout: bytes [0x3C..0x3F] = e_lfanew (offset to PE header). At
 # e_lfanew is "PE\0\0" (4 bytes), then IMAGE_FILE_HEADER whose first field
-# (2 bytes, LE) is Machine. 0x8664 = x64, 0xAA64 = arm64.
+# (2 bytes, LE) is Machine. 0x14C = x86, 0x8664 = x64, 0xAA64 = arm64.
 # ----------------------------------------------------------------------------
+$machine = $null
 try {
     $fs = [IO.File]::OpenRead($ExePath)
     try {
@@ -121,19 +125,22 @@ try {
             if ($eLfanew -gt 0 -and ($eLfanew + 6) -lt $n -and
                 $buf[$eLfanew] -eq 0x50 -and $buf[$eLfanew+1] -eq 0x45) {
                 $machine = [BitConverter]::ToUInt16($buf, $eLfanew + 4)
-                $detected = switch ($machine) {
-                    0x8664  { 'x64'   }
-                    0xAA64  { 'arm64' }
-                    default { ('unknown(0x{0:X4})' -f $machine) }
-                }
-                if ($detected -ne $Arch) {
-                    Write-Warning "ExePath PE Machine = $detected but -Arch = $Arch. The MSI will install but the binary will not run on the target CPU."
-                }
             }
         }
     } finally { $fs.Close() }
 } catch {
     Write-Warning "PE-header sniff of $ExePath failed: $_"
+}
+if ($null -ne $machine) {
+    $detected = switch ($machine) {
+        0x14C   { 'x86'   }
+        0x8664  { 'x64'   }
+        0xAA64  { 'arm64' }
+        default { ('unknown(0x{0:X4})' -f $machine) }
+    }
+    if ($detected -ne $Arch) {
+        throw "ExePath PE Machine = $detected but -Arch = $Arch. The binary will not run on the target CPU."
+    }
 }
 
 # ----------------------------------------------------------------------------
@@ -165,6 +172,9 @@ if (-not (Test-Path $OutputDir)) {
 }
 $msiOut    = Join-Path $OutputDir "xfs-win-driver-$Version-$Arch.msi"
 $bundleOut = Join-Path $OutputDir "xfs-win-driver-$Version-$Arch-Setup.exe"
+# x86 installs under Program Files (x86), which WiX names ProgramFilesFolder;
+# x64 and arm64 use ProgramFiles64Folder.
+$programFilesFolder = if ($Arch -eq 'x86') { 'ProgramFilesFolder' } else { 'ProgramFiles64Folder' }
 
 # ----------------------------------------------------------------------------
 # Stage LICENSE next to the WiX sources (referenced by relative path from
@@ -210,6 +220,7 @@ try {
         -ext WixToolset.Util.wixext `
         -d "Version=$Version" `
         -d "ExePath=$ExePath" `
+        -d "ProgramFilesFolder=$programFilesFolder" `
         -arch $Arch `
         -out $msiOut `
         Product.wxs

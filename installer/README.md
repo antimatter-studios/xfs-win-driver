@@ -15,7 +15,9 @@ WiX 7 source for the xfs-win-driver Windows installer. Two artefacts:
 | `xfs-win-driver-<ver>-<arch>-Setup.exe`      | **end users (default)** | Burn bootstrapper: installs WinFsp first, then the MSI.   |
 | `xfs-win-driver-<ver>-<arch>.msi`            | IT admins (SCCM/Intune) | Plain MSI; assumes WinFsp is already deployed separately. |
 
-`<arch>` is `x64` or `arm64` — must match the `xfs.exe` you embed.
+`<arch>` is `x64`, `x86` or `arm64` — must match the `xfs.exe` you embed.
+`x86` installs under `Program Files (x86)` (`ProgramFilesFolder`); `x64`
+and `arm64` install under `Program Files` (`ProgramFiles64Folder`).
 
 Both ship `xfs.exe`, `Mount-Xfs.ps1`, an Explorer right-click "Mount as
 xfs" verb on `.img` files, and Start Menu shortcuts.
@@ -47,6 +49,9 @@ installer\build.ps1 -ExePath target\release\xfs.exe
 
 # 2b. arm64 host: build arm64 MSI + Setup.exe.
 installer\build.ps1 -ExePath target\release\xfs.exe -Arch arm64
+
+# 2c. 32-bit Windows (i686): build x86 MSI + Setup.exe.
+installer\build.ps1 -ExePath target\release\xfs.exe -Arch x86
 ```
 
 Outputs in `dist\`:
@@ -62,19 +67,18 @@ Outputs in `dist\`:
 | `-Version`    | parsed from `Cargo.toml`                                     |
 | `-OutputDir`  | `<repo>\dist`                                                |
 | `-MsiOnly`    | switch — skip the bundle stage                               |
-| `-Arch`       | `x64` (default) or `arm64` — must match `xfs.exe`           |
+| `-Arch`       | `x64` (default), `x86` or `arm64` — must match `xfs.exe`    |
 
 `-Arch` must match the embedded `xfs.exe`'s Rust target:
 
 | `-Arch` | Rust target                          | PE Machine |
 |---------|--------------------------------------|------------|
-| `x64`   | `x86_64-pc-windows-msvc`             | `0x8664`   |
+| `x64`   | `x86_64-pc-windows-gnullvm`          | `0x8664`   |
+| `x86`   | `i686-pc-windows-gnullvm`            | `0x14C`    |
 | `arm64` | `aarch64-pc-windows-gnullvm`         | `0xAA64`   |
 
-The script PE-sniffs `$ExePath` at startup and prints a warning if its
-`IMAGE_FILE_HEADER.Machine` doesn't agree with `-Arch`. The mismatched
-MSI still builds — Burn will install it cleanly — but the binary will
-not run on the host CPU.
+The script PE-sniffs `$ExePath` at startup and rejects a binary whose
+`IMAGE_FILE_HEADER.Machine` disagrees with `-Arch`, before WiX builds.
 
 ## Bumping the WinFsp pin
 
@@ -184,8 +188,9 @@ UTF-8 with BOM (or use PowerShell 7+, which defaults to UTF-8).
 
 - The `UpgradeCode` GUIDs in `Product.wxs` and `Bundle.wxs` are **stable**
   across versions — do not regenerate them.
-- The MSI is per-arch (`-Arch x64` or `-Arch arm64`). Build both arches
-  separately if you need to ship both — they install side-by-side via
-  the arch suffix in the artefact name.
+- The MSI is per-arch (`-Arch x64`, `-Arch x86` or `-Arch arm64`). Build
+  each arch separately if you need to ship more than one — they install
+  side-by-side via the arch suffix in the artefact name. x86 goes under
+  `Program Files (x86)`; x64 and arm64 go under `Program Files`.
 - `Mount-Xfs.ps1` is also usable stand-alone — copy it next to a dev
   `xfs.exe` and run it.

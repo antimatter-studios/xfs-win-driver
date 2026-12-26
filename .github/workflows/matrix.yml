@@ -15,10 +15,16 @@ on:
     inputs:
       installer:
         description: >-
-          The artifact holding the x64 Setup.exe to install and test. Empty:
+          The artifact holding the Setup.exe to install and test. Empty:
           build the driver from the checkout instead.
         type: string
         default: ''
+      arch:
+        description: >-
+          The architecture of the Setup.exe in the artifact: x64, x86 or
+          arm64. Empty defaults to x64.
+        type: string
+        default: 'x64'
 
 permissions:
   contents: read
@@ -211,12 +217,14 @@ jobs:
         shell: pwsh
         env:
           INSTALLER: ${{ inputs.installer }}
+          ARCH: ${{ inputs.arch }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = (Get-ChildItem 'dist\xfs-win-driver-*-x64-Setup.exe' | Select-Object -First 1).FullName
-          if (-not $setup) { throw "the artifact $env:INSTALLER holds no x64 Setup.exe" }
+          $setup = (Get-ChildItem "dist\xfs-win-driver-*-$env:ARCH-Setup.exe" | Select-Object -First 1).FullName
+          if (-not $setup) { throw "the artifact $env:INSTALLER holds no $env:ARCH Setup.exe" }
           installer\verify-silent.ps1 -SetupPath $setup
-          $installed = Join-Path $env:ProgramFiles 'xfs-win-driver\xfs.exe'
+          $programFiles = if ($env:ARCH -eq 'x86') { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
+          $installed = Join-Path $programFiles 'xfs-win-driver\xfs.exe'
           if (-not (Test-Path $installed)) { throw "the installer did not put xfs.exe at $installed" }
           New-Item -ItemType Directory -Force target\release | Out-Null
           Copy-Item $installed target\release\xfs.exe -Force
@@ -232,6 +240,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ inputs.arch }}
         run: |
           $ErrorActionPreference = 'Stop'
           $repo = 'antimatter-studios/erofs-win-driver'
@@ -244,7 +253,8 @@ jobs:
           $check = '..\winfsp-fs-skeleton\scripts\side-by-side.ps1'
           & $check -Action Add -Setup $setup -StillWorks xfs-win-driver, erofs-win-driver
           & $check -Action Remove -Setup $setup -StillWorks xfs-win-driver
-          Copy-Item "$env:ProgramFiles\xfs-win-driver\xfs.exe" target\release\xfs.exe -Force
+          $programFiles = if ($env:ARCH -eq 'x86') { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
+          Copy-Item "$programFiles\xfs-win-driver\xfs.exe" target\release\xfs.exe -Force
 
       - name: the host verifiers' xfs runs with Git Bash path conversion off
         # The verifiers run `target/release/xfs ls IMAGE /dir` from Git Bash,
@@ -297,9 +307,11 @@ jobs:
       - name: uninstall it silently, and check nothing is left behind
         if: inputs.installer != ''
         shell: pwsh
+        env:
+          ARCH: ${{ inputs.arch }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = (Get-ChildItem 'dist\xfs-win-driver-*-x64-Setup.exe' | Select-Object -First 1).FullName
+          $setup = (Get-ChildItem "dist\xfs-win-driver-*-$env:ARCH-Setup.exe" | Select-Object -First 1).FullName
           installer\verify-uninstall.ps1 -SetupPath $setup
 
       - name: erofs-win-driver still works once it is gone
