@@ -10,6 +10,43 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-27
+
+### Fixed
+
+- **A handle that is open across a rename keeps working.** After a rename,
+  every handle open on the file, or on anything below a renamed directory,
+  still used the old path: reads and queries failed with "file not found", and
+  a delete through the handle left the file at its new path (#74).
+
+- **A rename no longer hides a file it cannot read.** Renaming onto a name
+  whose file or directory could not be read, because the volume is damaged or
+  the device failed, succeeded and hid what was there. It is now refused, and
+  nothing changes (#77).
+
+- **Creating a file no longer hides one it cannot read.** Creating a file or
+  directory at a name whose lookup failed because the volume was damaged or
+  the device refused a read staged the new entry over what the image had
+  there. It is now refused with the lookup's status, and nothing is staged
+  (#84).
+
+- **A corrupt GPT no longer overflows the partition parser.** An entry array
+  past the last addressable byte is an error naming its LBA, where a release
+  build could accept a table elsewhere on the disk.
+- **`xfs service` fails in a build without the `service` feature.** It printed
+  a hint and exited 0 with nothing mounted.
+
+- The winget manifests point at the published v0.1.0 installers, carrying their real SHA-256 hashes and release date instead of hashes for a release that never existed (#31).
+
+### Security
+
+- **The launcher control DACL, WinFsp load path and mounted-volume security
+  descriptor are hardened.** Only SYSTEM and Administrators can start, stop or
+  list `xfs-mount` launcher instances; the mount helper loads WinFsp from its
+  registered `InstallDir` by full path before initialization; and entries on a
+  mounted volume report a descriptor granting full control to SYSTEM and
+  Administrators and read/traverse to Builtin Users.
+
 ## [0.1.0] — 2026-12-24
 
 ### Added
