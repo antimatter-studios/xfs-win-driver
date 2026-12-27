@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: AntimatterStudios.xfs-win-driver
-PackageVersion: 0.1.0
+PackageVersion: 0.1.1
 InstallerType: burn
 Scope: machine
 InstallModes:
@@ -8,13 +8,13 @@ InstallModes:
   - silent
   - silentWithProgress
 UpgradeBehavior: install
-ReleaseDate: 2026-12-24
+ReleaseDate: 2026-12-27
 Installers:
   - Architecture: arm64
-    InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.0/xfs-win-driver-0.1.0-arm64-Setup.exe
+    InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.1/xfs-win-driver-0.1.1-arm64-Setup.exe
     InstallerSha256: D7241B7F7A8CD8B2809820F0EDC9835C41CC6141E619630BA785B1B50D09CFAB
   - Architecture: x64
-    InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.0/xfs-win-driver-0.1.0-x64-Setup.exe
+    InstallerUrl: https://github.com/antimatter-studios/xfs-win-driver/releases/download/v0.1.1/xfs-win-driver-0.1.1-x64-Setup.exe
     InstallerSha256: B9B6538E87EF7AB9CB99C8EFB480D99CB4EE25F31B39AAB0F54E8E3648BD82AE
 ManifestType: installer
 ManifestVersion: 1.6.0
