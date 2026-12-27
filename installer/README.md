@@ -97,6 +97,8 @@ already running a newer WinFsp don't get downgraded.
 - Installs `xfs.exe`, `Mount-Xfs.ps1`, and `LICENSE.txt` into
   `%ProgramFiles%\xfs-win-driver\`.
 - Appends the install dir to the **system** `PATH`.
+- Registers the `xfs-mount` WinFsp.Launcher service class with a DACL that
+  allows only SYSTEM and Administrators to start, stop or list its mounts.
 - Adds Explorer right-click "Mount as xfs" on `.img` files (via
   `HKCR\SystemFileAssociations\.img\shell\MountAsXfs` — non-destructive;
   the built-in Disk Management "Mount" verb keeps working for VHD/ISO).

@@ -975,17 +975,27 @@ mod winfsp_adapter {
     use anyhow::{anyhow, Context, Result};
     use std::collections::BTreeSet;
     use std::ffi::c_void;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use widestring::U16CStr;
+    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        STATUS_ACCESS_DENIED, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
+        HLOCAL, LocalFree, STATUS_ACCESS_DENIED, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
         STATUS_INVALID_DEVICE_REQUEST, STATUS_IO_DEVICE_ERROR, STATUS_MEDIA_WRITE_PROTECTED,
         STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
     };
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
         FILE_ATTRIBUTE_REPARSE_POINT,
     };
+    use windows::Win32::System::LibraryLoader::{
+        LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
     use winfsp::filesystem::{
         DirInfo, DirMarker, FileInfo, FileSecurity, FileSystemContext, ModificationDescriptor,
         OpenFileInfo, VolumeInfo, WideNameInfo,
@@ -1255,7 +1265,7 @@ mod winfsp_adapter {
         fn get_security_by_name(
             &self,
             file_name: &U16CStr,
-            _security_descriptor: Option<&mut [c_void]>,
+            security_descriptor: Option<&mut [c_void]>,
             _resolve_reparse: impl FnOnce(&U16CStr) -> Option<FileSecurity>,
         ) -> FspResult<FileSecurity> {
             let unix_path = winpath_to_unix(file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
@@ -1263,10 +1273,10 @@ mod winfsp_adapter {
             // Overlay-first lookup. A `Deleted` tombstone hides any
             // underlay file even if get_security_by_name is the first
             // touchpoint after a delete.
-            match self.mount.overlay.lookup(&unix_path) {
-                OverlayLookup::Deleted => Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
+            let attrs = match self.mount.overlay.lookup(&unix_path) {
+                OverlayLookup::Deleted => return Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
                 OverlayLookup::Hit(entry) => {
-                    let attrs = if entry.is_dir() {
+                    if entry.is_dir() {
                         let mut a = if read_only {
                             FILE_ATTRIBUTE_READONLY.0
                         } else {
@@ -1279,22 +1289,32 @@ mod winfsp_adapter {
                         FILE_ATTRIBUTE_READONLY.0
                     } else {
                         FILE_ATTRIBUTE_NORMAL.0
-                    };
-                    Ok(FileSecurity {
-                        reparse: false,
-                        sz_security_descriptor: 0,
-                        attributes: attrs,
-                    })
+                    }
                 }
                 OverlayLookup::Miss => {
                     let inode = lookup(self.fs(), &unix_path)?;
-                    Ok(FileSecurity {
-                        reparse: false,
-                        sz_security_descriptor: 0,
-                        attributes: file_attributes(&inode, read_only),
-                    })
+                    file_attributes(&inode, read_only)
                 }
+            };
+            let descriptor = volume_security_descriptor();
+            if let Some(buf) = security_descriptor {
+                if buf.len() < descriptor.len() {
+                    return Ok(FileSecurity {
+                        reparse: false,
+                        sz_security_descriptor: descriptor.len() as u64,
+                        attributes: attrs,
+                    });
+                }
+                let dst = unsafe {
+                    std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
+                };
+                dst[..descriptor.len()].copy_from_slice(descriptor);
             }
+            Ok(FileSecurity {
+                reparse: false,
+                sz_security_descriptor: descriptor.len() as u64,
+                attributes: attrs,
+            })
         }
 
         fn open(
@@ -1846,6 +1866,121 @@ mod winfsp_adapter {
     // `FileType` enum is needed — `Inode` already derives `Clone`.
     fn _file_type_assertion(_: FileType) {}
 
+    /// The security descriptor every entry on the mounted volume reports.
+    ///
+    /// Protected (no inherited ACEs): SYSTEM and Administrators get full
+    /// control, Builtin Users get read and traverse/list. A mounted volume
+    /// can therefore be browsed by every local user, but only an elevated
+    /// caller can change it through the WinFsp write callbacks. Without
+    /// this descriptor WinFsp supplies a default that is writable by every
+    /// local user, including on the auto-mounted drives a SYSTEM service
+    /// creates in a shared session.
+    ///
+    /// The users' read/traverse ACE is spelled with explicit file rights
+    /// (`FRFX`), because Windows did not honor the generic `GRGX` spelling
+    /// in the descriptor WinFsp passes to the I/O manager.
+    pub const VOLUME_SECURITY_SDDL: &str =
+        "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)(A;;GRGX;;;BU)";
+
+    /// The `winfsp-*.dll` that matches the binary's architecture.
+    fn winfsp_dll_name() -> &'static str {
+        if cfg!(target_arch = "x86_64") {
+            "winfsp-x64.dll"
+        } else if cfg!(target_arch = "x86") {
+            "winfsp-x86.dll"
+        } else if cfg!(target_arch = "aarch64") {
+            "winfsp-a64.dll"
+        } else {
+            panic!("unsupported architecture")
+        }
+    }
+
+    /// Read `InstallDir` from one WinFsp registry view.
+    fn read_winfsp_install_dir(subkey: PCWSTR) -> Option<PathBuf> {
+        let mut size = 0u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey,
+                w!("InstallDir"),
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut size as *mut u32),
+            )
+        };
+        if status.is_err() || size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey,
+                w!("InstallDir"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size as *mut u32),
+            )
+        };
+        if status.is_err() {
+            return None;
+        }
+        let len = (size as usize / 2).saturating_sub(1);
+        let dir = String::from_utf16(&buf[..len]).ok()?;
+        (!dir.is_empty()).then(|| PathBuf::from(dir))
+    }
+
+    /// Load WinFsp from the directory its installer registered, by full
+    /// path, before `winfsp_init` gets a chance to load a bare-name DLL.
+    ///
+    /// The mount helper is spawned as SYSTEM by WinFsp.Launcher. Bare-name
+    /// `LoadLibraryW("winfsp-x64.dll")` searches the application directory,
+    /// then the current directory, then PATH; preloading the registered
+    /// full path makes the later delay-load resolve the already-loaded
+    /// module instead of whatever a writable search directory holds.
+    fn preload_winfsp() -> Result<()> {
+        let install_dir = read_winfsp_install_dir(w!("SOFTWARE\\WOW6432Node\\WinFsp"))
+            .or_else(|| read_winfsp_install_dir(w!("SOFTWARE\\WinFsp")))
+            .ok_or_else(|| anyhow!("WinFsp is not installed: InstallDir not found in registry"))?;
+        let dll = install_dir.join("bin").join(winfsp_dll_name());
+        let wide = HSTRING::from(dll.as_os_str());
+        unsafe {
+            LoadLibraryExW(
+                &wide,
+                None,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .map_err(|e| anyhow!("load WinFsp from {}: {e}", dll.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Build the volume security descriptor once and cache its bytes.
+    fn volume_security_descriptor() -> &'static [u8] {
+        static DESCRIPTOR: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        DESCRIPTOR.get_or_init(|| {
+            let sddl = HSTRING::from(VOLUME_SECURITY_SDDL);
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            let mut size = 0u32;
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    &sddl,
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    Some(&mut size as *mut u32),
+                )
+                .expect("VOLUME_SECURITY_SDDL is a valid security descriptor");
+                let len = GetSecurityDescriptorLength(descriptor) as usize;
+                let bytes =
+                    std::slice::from_raw_parts(descriptor.0.cast::<u8>(), len).to_vec();
+                let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+                bytes
+            }
+        })
+    }
+
     /// Mount the given XFS source on a Windows mount point.
     ///
     /// `mount_point` accepts a drive letter (`X:`) or a path to an
@@ -1855,6 +1990,7 @@ mod winfsp_adapter {
     /// The staged changes are the caller's to keep or drop once this
     /// returns: see `host_then_dismount`.
     pub fn run(mount: Mount, mount_point: &str) -> Result<()> {
+        preload_winfsp()?;
         let _init = winfsp::winfsp_init().context("WinFsp not installed?")?;
 
         let read_only = mount.write_mode == WriteMode::ReadOnly;
