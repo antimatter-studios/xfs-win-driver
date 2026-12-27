@@ -51,6 +51,16 @@ jobs:
           path: xfs-images/*.img
           if-no-files-found: error
           retention-days: 3
+      # When build-fixtures.sh refuses a damaged image, the step above is
+      # skipped; keep whatever images it made so the damage can be examined (#79).
+      - name: keep the images when the build fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xfs-matrix-images-failed
+          path: xfs-images/*.img
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The runner is its own "Windows VM": sshd on localhost, key auth,
   # PowerShell as its default shell -- ext4-win-driver's arrangement. The

@@ -95,3 +95,36 @@ fn ci_runs_the_matrix_on_windows_with_a_floor() {
         "no scripts/matrix-floor.sh"
     );
 }
+
+fn matrix_images_job() -> String {
+    let workflow = read(".github/workflows/matrix.yml");
+    let mut lines = workflow
+        .lines()
+        .skip_while(|l| l.trim() != "matrix-images:");
+    lines
+        .next()
+        .expect("matrix.yml has no matrix-images job");
+    lines
+        .take_while(|l| l.is_empty() || l.starts_with("    "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_failed_image_build_keeps_the_images_it_made() {
+    // A damaged xfs-content.img once reached the matrix, and when the build
+    // itself fails the job stops before the success-only upload step, so the
+    // image cannot be examined (#79). The matrix-images job must upload its
+    // images even when the build failed.
+    let job = matrix_images_job();
+    let steps: Vec<&str> = job.split("\n      - ").skip(1).collect();
+    let keeps = steps.iter().any(|step| {
+        step.contains("uses: actions/upload-artifact@v4")
+            && step.contains("xfs-images/*.img")
+            && (step.contains("if: failure()") || step.contains("if: always()"))
+    });
+    assert!(
+        keeps,
+        "matrix.yml's matrix-images job does not upload the images it made when the build fails, so a damaged image cannot be examined (#79):\n{job}"
+    );
+}
