@@ -131,3 +131,44 @@ fn files_and_directories_get_a_descriptor_that_limits_writes_to_administrators()
         "get_security_by_name does not install the volume security descriptor"
     );
 }
+
+#[test]
+fn get_security_is_implemented_and_set_security_does_not_fake_success() {
+    let src = read("src/mount.rs");
+    assert!(
+        src.contains("fn get_security("),
+        "the adapter has no get_security callback"
+    );
+    let set_at = src
+        .find("fn set_security(")
+        .expect("no set_security callback");
+    let rest = &src[set_at..];
+    let end = rest.find("\n        fn ").expect("no callback after set_security");
+    let body = &rest[..end];
+    assert!(
+        body.contains("STATUS_NOT_SUPPORTED") || body.contains("NOT_SUPPORTED"),
+        "set_security still reports success without persisting: {body}"
+    );
+}
+
+#[test]
+fn every_winfsp_init_is_preceded_by_the_preload_guard() {
+    let src = read("src/mount.rs");
+    let mut from = 0;
+    let mut calls = 0;
+    while let Some(at) = src[from..].find("winfsp::winfsp_init()") {
+        let at = from + at;
+        calls += 1;
+        let before = &src[..at];
+        let fn_at = before.rfind("fn ").expect("init is inside a function");
+        let line_end = before[fn_at..].find('{').expect("function body") + fn_at;
+        let body = &src[fn_at..at];
+        assert!(
+            body.contains("preload_winfsp()"),
+            "winfsp_init is reachable without preload_winfsp in its function"
+        );
+        let _ = line_end;
+        from = at + 1;
+    }
+    assert!(calls > 0, "no WinFsp init call found");
+}

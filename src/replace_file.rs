@@ -194,6 +194,21 @@ mod tests {
         assert_eq!(fs::read(&leftover).unwrap(), b"leftover");
     }
 
+    #[test]
+    fn pre_created_predictable_temporary_names_do_not_block_the_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        // The old naming scheme was pid + attempt; an attacker who knows
+        // the pid could pre-create all 1001 names and make the replace fail.
+        for attempt in 0..=1000 {
+            let name = format!(".xfs-sidecar-{}-{attempt}.tmp", std::process::id());
+            fs::write(dir.path().join(name), b"placed").unwrap();
+        }
+        replace_file(&output, b"new", None)
+            .expect("a pre-created predictable temp name must not block the replace");
+        assert_eq!(fs::read(&output).unwrap(), b"new");
+    }
+
     /// The directory is swapped as late as it can be: after everything but
     /// the check and the rename.
     #[cfg(unix)]
