@@ -82,6 +82,19 @@ enum Cmd {
         /// underlay XFS image is never touched.
         #[arg(long)]
         ro: bool,
+        /// Map one POSIX UID to a Windows SID (repeatable), e.g.
+        /// `--uid-map 1000=S-1-5-21-...`. Unmapped IDs grant nothing
+        /// beyond the mode's "other" bits.
+        #[arg(long = "uid-map", value_name = "UID=SID")]
+        uid_map: Vec<String>,
+        /// Map one POSIX GID to a Windows SID (repeatable), e.g.
+        /// `--gid-map 1000=S-1-5-21-...`.
+        #[arg(long = "gid-map", value_name = "GID=SID")]
+        gid_map: Vec<String>,
+        /// Map UIDs and GIDs without an explicit entry to WSL-style SIDs
+        /// (`S-1-22-1-<uid>` for users, `S-1-22-2-<gid>` for groups).
+        #[arg(long)]
+        wsl_sid_map: bool,
         /// Discard the in-memory overlay on dismount (default). The
         /// canonical "read-only volume that pretended to be writable"
         /// behaviour — every staged write disappears at unmount.
@@ -206,9 +219,22 @@ fn main() -> Result<()> {
             drive,
             part,
             ro,
+            uid_map,
+            gid_map,
+            wsl_sid_map,
             scratch_discard,
             scratch_sidecar,
-        } => cmd_mount(&disk, &drive, part, ro, scratch_discard, scratch_sidecar),
+        } => cmd_mount(
+            &disk,
+            &drive,
+            part,
+            ro,
+            &uid_map,
+            &gid_map,
+            wsl_sid_map,
+            scratch_discard,
+            scratch_sidecar,
+        ),
     }
 }
 
@@ -229,16 +255,36 @@ fn check_launcher_argument(name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_mount(
     disk: &str,
     drive: &str,
     part: Option<usize>,
     ro: bool,
+    uid_map: &[String],
+    gid_map: &[String],
+    wsl_sid_map: bool,
     _scratch_discard: bool,
     scratch_sidecar: Option<PathBuf>,
 ) -> Result<()> {
     check_launcher_argument("disk path", disk)?;
     check_launcher_argument("drive", drive)?;
+    // Refused before opening the volume, so a typo in a mapping never
+    // leaves a half-configured mount behind.
+    let mut id_map = mount::PosixIdMap::default();
+    for spec in uid_map {
+        let (uid, sid) = mount::PosixIdMap::parse_uid_mapping(spec)
+            .with_context(|| format!("--uid-map {spec:?}"))?;
+        id_map.insert_uid(uid, &sid)?;
+    }
+    for spec in gid_map {
+        let (gid, sid) = mount::PosixIdMap::parse_gid_mapping(spec)
+            .with_context(|| format!("--gid-map {spec:?}"))?;
+        id_map.insert_gid(gid, &sid)?;
+    }
+    if wsl_sid_map {
+        id_map = id_map.with_wsl_fallback();
+    }
     // Refused here and not at dismount: by then the overlay holds the
     // user's changes, and there is nowhere to put them (#44).
     if scratch_sidecar.is_some() && !cfg!(feature = "overlay-sidecar") {
@@ -267,6 +313,7 @@ fn cmd_mount(
     let m = mount::Mount::open(&path, part)
         .with_context(|| format!("opening XFS on {disk}"))?
         .with_dismount_policy(policy)
-        .with_write_mode(write_mode);
+        .with_write_mode(write_mode)
+        .with_id_map(id_map);
     m.run(drive)
 }

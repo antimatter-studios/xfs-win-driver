@@ -80,6 +80,9 @@ xfs mount <image> --drive X:                                   # read-write over
 xfs mount <image> --drive X: --ro                              # read-only (rejects writes)
 xfs mount <whole-disk.img> --drive X: --part 1                 # mount partition 1
 xfs mount <image> --drive X: --scratch-sidecar changes.json    # archive writes on dismount
+xfs mount <image> --drive X: --uid-map 1000=S-1-5-21-...-1001  # map POSIX uid to Windows SID
+xfs mount <image> --drive X: --gid-map 1000=S-1-5-21-...-1001  # map POSIX gid to Windows SID
+xfs mount <image> --drive X: --wsl-sid-map                      # map unlisted ids to S-1-22-*
 ```
 
 Then browse `X:` in Explorer, or `Get-ChildItem X:\`, etc. Ctrl-C to unmount.
@@ -102,7 +105,14 @@ Two dismount policies decide what happens to the staged writes, and `--ro` refus
 | `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount. The released installers have it; a build without the [`overlay-sidecar` feature](#optional-sidecar-feature) refuses the option | Audit what was edited; replay later |
 | `--ro` | Reject all writes at the WinFsp callback layer with `STATUS_MEDIA_WRITE_PROTECTED` | Force read-only even on the "default" R/W mount |
 
-Every mounted entry reports a security descriptor derived from its XFS mode and access ACL: SYSTEM and Administrators get full control, and Builtin Users get only the read/traverse rights the mode's "other" bits (or the ACL's `other` entry) allow. An owner-only file (0600) or directory (0700) is therefore not readable by every local user. POSIX uids and gids are not mapped to Windows SIDs yet, so the strict default treats every local user as "other": files that rely on owner or group permissions alone are limited to SYSTEM and Administrators. Writes through the WinFsp callbacks require an elevated caller; automatic mounts created by the SYSTEM service use the same per-entry descriptors.
+Every mounted entry reports a security descriptor derived from its XFS mode and access ACL: SYSTEM and Administrators get full control, and Builtin Users get only the read/traverse rights the mode's "other" bits (or the ACL's `other` entry) allow. An owner-only file (0600) or directory (0700) is therefore not readable by every local user.
+
+By default no POSIX UID/GID is mapped to a Windows SID, so the descriptor is fail-closed: every local user is treated as POSIX "other", and files that rely on owner or group permissions alone are limited to SYSTEM and Administrators. Configure the mapping per mount to grant owner, owning-group, and named-user/named-group ACL entries to the corresponding Windows principals:
+
+- `--uid-map UID=SID` and `--gid-map GID=SID` add explicit mappings (repeatable). The SID is a validated Windows SID string such as `S-1-5-21-...-1001`; `UID`/`GID` are decimal POSIX ids.
+- `--wsl-sid-map` maps any id without an explicit entry to the WSL-style SIDs `S-1-22-1-<uid>` and `S-1-22-2-<gid>`. Explicit entries take precedence.
+
+Owner, group, and named ACL permissions map read/write/execute to the Windows `FR`/`FW`/`FX` rights; an ACL mask limits named entries and the owning group. Builtin Users keep the same read/traverse-only behavior as the default. Windows performs the access check against the caller's token, so an explicit table should name the SID that token carries. An unmapped id is omitted from the descriptor (fail-closed, granting nothing beyond `other`, SYSTEM, and Administrators), and a malformed ACL still grants nothing beyond SYSTEM and Administrators. Invalid mapping specs are refused before the volume is opened. Writes through the WinFsp callbacks require an elevated caller; automatic mounts created by the SYSTEM service use the same per-entry descriptors (add the mapping flags to WinFsp.Launcher's command line if auto-mounts need them).
 
 In a sidecar, a `CreatedDir` entry with `"opaque": true` took a deleted directory's place: the image's files below that path are gone, except where an entry of their own says otherwise. A sidecar from an older driver never has the field, so its absence there does not show that nothing was deleted.
 
