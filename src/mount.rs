@@ -20,7 +20,7 @@
 //! no verbatim copies of winfsp-rs example filesystems or xfsprogs.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -113,59 +113,375 @@ pub fn partition_byte_range(
 /// Users may read or traverse.
 const ENTRY_SECURITY_BASE_SDDL: &str = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
 
-/// Permission bits the POSIX access ACL grants `other`. Returns `None`
-/// when there is no ACL to consult; a present but malformed ACL yields
-/// `Some(0)` so a damaged attribute fork fails closed.
-fn acl_other_permissions(acl: &[u8]) -> u8 {
+/// POSIX owner and group of one mounted entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PosixOwner {
+    /// Owning POSIX user id.
+    pub uid: u32,
+    /// Owning POSIX group id.
+    pub gid: u32,
+}
+
+/// Configurable POSIX UID/GID to Windows SID mapping policy.
+///
+/// The default map is empty with no fallback: no POSIX identity is mapped,
+/// so the descriptor stays fail-closed and every local Windows user is
+/// treated as POSIX `other`. An unmapped UID or GID simply has no allow
+/// ACE, so it grants nothing beyond SYSTEM/Administrators and the mode's
+/// `other` bits.
+///
+/// Explicit entries map one UID or GID to a Windows SID string (for
+/// example a local account's `S-1-5-21-...` SID, which is the SID carried
+/// in that user's Windows access token). Turning on the WSL fallback maps
+/// any UID/GID without an explicit entry to the WSL-style SIDs
+/// `S-1-22-1-<uid>` and `S-1-22-2-<gid>`; explicit entries always win.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PosixIdMap {
+    uid_sids: BTreeMap<u32, String>,
+    gid_sids: BTreeMap<u32, String>,
+    wsl_fallback: bool,
+}
+
+/// Validate a Windows SID string for safe placement in an SDDL ACE.
+///
+/// Accepts only the canonical `S-1-<authority>(-<subauthority>)+` form with
+/// decimal numbers, so a mapped SID can never inject SDDL syntax.
+fn validate_sid(sid: &str) -> Result<()> {
+    let mut parts = sid.split('-');
+    if parts.next() != Some("S") {
+        bail!("invalid SID {sid:?}: must start with S-");
+    }
+    let revision = parts
+        .next()
+        .ok_or_else(|| anyhow!("invalid SID {sid:?}: missing revision"))?;
+    if revision != "1" {
+        bail!("invalid SID {sid:?}: revision must be 1");
+    }
+    let authority = parts
+        .next()
+        .ok_or_else(|| anyhow!("invalid SID {sid:?}: missing identifier authority"))?;
+    let parse_decimal = |text: &str, what: &str| -> Result<u64> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            bail!("invalid SID {sid:?}: {what} {text:?} is not decimal");
+        }
+        text.parse::<u64>()
+            .map_err(|_| anyhow!("invalid SID {sid:?}: {what} {text:?} is out of range"))
+    };
+    if parse_decimal(authority, "identifier authority")? > 0x0000_FFFF_FFFF_FFFF {
+        bail!("invalid SID {sid:?}: identifier authority is out of range");
+    }
+    let mut subauthorities = 0usize;
+    for part in parts {
+        if parse_decimal(part, "subauthority")? > u32::MAX as u64 {
+            bail!("invalid SID {sid:?}: subauthority is out of range");
+        }
+        subauthorities += 1;
+        if subauthorities > 15 {
+            bail!("invalid SID {sid:?}: too many subauthorities");
+        }
+    }
+    if subauthorities == 0 {
+        bail!("invalid SID {sid:?}: missing subauthority");
+    }
+    Ok(())
+}
+
+impl PosixIdMap {
+    /// An empty map: no POSIX identity is mapped (the fail-closed default).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True when no explicit mapping and no fallback is configured.
+    pub fn is_empty(&self) -> bool {
+        self.uid_sids.is_empty() && self.gid_sids.is_empty() && !self.wsl_fallback
+    }
+
+    /// Add an explicit UID -> Windows SID mapping.
+    pub fn insert_uid(&mut self, uid: u32, sid: &str) -> Result<()> {
+        validate_sid(sid).with_context(|| format!("uid {uid} maps to invalid SID {sid:?}"))?;
+        self.uid_sids.insert(uid, sid.to_string());
+        Ok(())
+    }
+
+    /// Add an explicit GID -> Windows SID mapping.
+    pub fn insert_gid(&mut self, gid: u32, sid: &str) -> Result<()> {
+        validate_sid(sid).with_context(|| format!("gid {gid} maps to invalid SID {sid:?}"))?;
+        self.gid_sids.insert(gid, sid.to_string());
+        Ok(())
+    }
+
+    /// Builder-style [`Self::insert_uid`].
+    pub fn with_uid(mut self, uid: u32, sid: &str) -> Result<Self> {
+        self.insert_uid(uid, sid)?;
+        Ok(self)
+    }
+
+    /// Builder-style [`Self::insert_gid`].
+    pub fn with_gid(mut self, gid: u32, sid: &str) -> Result<Self> {
+        self.insert_gid(gid, sid)?;
+        Ok(self)
+    }
+
+    /// Map any UID/GID without an explicit entry to WSL-style SIDs
+    /// (`S-1-22-1-<uid>` for users, `S-1-22-2-<gid>` for groups).
+    pub fn with_wsl_fallback(mut self) -> Self {
+        self.wsl_fallback = true;
+        self
+    }
+
+    /// Resolve a POSIX UID to its Windows SID, if a policy maps it.
+    pub fn resolve_uid(&self, uid: u32) -> Option<String> {
+        self.uid_sids
+            .get(&uid)
+            .cloned()
+            .or_else(|| self.wsl_fallback.then(|| format!("S-1-22-1-{uid}")))
+    }
+
+    /// Resolve a POSIX GID to its Windows SID, if a policy maps it.
+    pub fn resolve_gid(&self, gid: u32) -> Option<String> {
+        self.gid_sids
+            .get(&gid)
+            .cloned()
+            .or_else(|| self.wsl_fallback.then(|| format!("S-1-22-2-{gid}")))
+    }
+
+    fn parse_mapping(kind: &str, spec: &str) -> Result<(u32, String)> {
+        let (id_text, sid) = spec
+            .split_once('=')
+            .ok_or_else(|| anyhow!("{kind} map entry {spec:?} must have the form {kind}=SID"))?;
+        let id = id_text.parse::<u32>().map_err(|_| {
+            anyhow!("{kind} map entry {spec:?} has an invalid {kind} number {id_text:?}")
+        })?;
+        validate_sid(sid)?;
+        Ok((id, sid.to_string()))
+    }
+
+    /// Parse a `UID=SID` mapping specification (for `--uid-map`).
+    pub fn parse_uid_mapping(spec: &str) -> Result<(u32, String)> {
+        Self::parse_mapping("UID", spec)
+    }
+
+    /// Parse a `GID=SID` mapping specification (for `--gid-map`).
+    pub fn parse_gid_mapping(spec: &str) -> Result<(u32, String)> {
+        Self::parse_mapping("GID", spec)
+    }
+}
+
+/// Parsed POSIX access ACL permissions.
+struct PosixAcl {
+    owner: u8,
+    group_obj: u8,
+    mask: Option<u8>,
+    named_users: Vec<(u32, u8)>,
+    named_groups: Vec<(u32, u8)>,
+    other: u8,
+}
+
+/// Parse a VFS `system.posix_acl_access` xattr. Returns `None` when the
+/// value is malformed or incomplete, so the caller can fail closed.
+fn parse_posix_acl(acl: &[u8]) -> Option<PosixAcl> {
     const VERSION: u32 = 2;
-    const OTHER_TAG: u16 = 0x20;
+    const USER_OBJ: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const GROUP_OBJ: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
     if acl.len() < 4 {
-        return 0;
+        return None;
     }
     let version = u32::from_le_bytes(acl[0..4].try_into().expect("4 bytes"));
     if version != VERSION {
-        return 0;
+        return None;
     }
     let entries = &acl[4..];
-    if !entries.len().is_multiple_of(8) {
-        return 0;
+    if entries.is_empty() || !entries.len().is_multiple_of(8) {
+        return None;
     }
+    let mut owner = None;
+    let mut group_obj = None;
+    let mut mask = None;
     let mut other = None;
+    let mut named_users = Vec::new();
+    let mut named_groups = Vec::new();
     for entry in entries.as_chunks::<8>().0 {
         let tag = u16::from_le_bytes(entry[0..2].try_into().expect("2 bytes"));
-        let perm = u16::from_le_bytes(entry[2..4].try_into().expect("2 bytes")) as u8;
-        if tag == OTHER_TAG {
-            if other.is_some() {
-                return 0;
+        let perm = u16::from_le_bytes(entry[2..4].try_into().expect("2 bytes"));
+        let id = u32::from_le_bytes(entry[4..8].try_into().expect("4 bytes"));
+        if perm & !0o007 != 0 {
+            return None;
+        }
+        let perm = perm as u8;
+        match tag {
+            USER_OBJ => {
+                if owner.replace(perm).is_some() {
+                    return None;
+                }
             }
-            other = Some(perm & 0o007);
+            GROUP_OBJ => {
+                if group_obj.replace(perm).is_some() {
+                    return None;
+                }
+            }
+            MASK => {
+                if mask.replace(perm).is_some() {
+                    return None;
+                }
+            }
+            OTHER => {
+                if other.replace(perm).is_some() {
+                    return None;
+                }
+            }
+            USER => {
+                if id == u32::MAX || named_users.iter().any(|(u, _)| *u == id) {
+                    return None;
+                }
+                named_users.push((id, perm));
+            }
+            GROUP => {
+                if id == u32::MAX || named_groups.iter().any(|(g, _)| *g == id) {
+                    return None;
+                }
+                named_groups.push((id, perm));
+            }
+            _ => return None,
         }
     }
-    other.unwrap_or(0)
+    let owner = owner?;
+    let group_obj = group_obj?;
+    let other = other?;
+    if (!named_users.is_empty() || !named_groups.is_empty()) && mask.is_none() {
+        return None;
+    }
+    Some(PosixAcl {
+        owner,
+        group_obj,
+        mask,
+        named_users,
+        named_groups,
+        other,
+    })
 }
 
-/// Build the Windows security descriptor SDDL for one mounted entry.
+/// The Windows file rights for a POSIX rwx permission triple.
+fn mapped_rights(perms: u8) -> String {
+    let mut rights = String::new();
+    if perms & 0o004 != 0 {
+        rights.push_str("FR");
+    }
+    if perms & 0o002 != 0 {
+        rights.push_str("FW");
+    }
+    if perms & 0o001 != 0 {
+        rights.push_str("FX");
+    }
+    rights
+}
+
+fn push_mapped_ace(sddl: &mut String, perms: u8, sid: Option<String>) {
+    if perms == 0 {
+        return;
+    }
+    let Some(sid) = sid else {
+        return;
+    };
+    let rights = mapped_rights(perms);
+    if !rights.is_empty() {
+        sddl.push_str(&format!("(A;;{rights};;;{sid})"));
+    }
+}
+
+/// Build the Windows security descriptor SDDL for one mounted entry with a
+/// configurable POSIX UID/GID to Windows SID mapping.
+///
+/// SYSTEM and Administrators always have full control. Builtin Users keep
+/// only the read/execute rights the `other` bits allow, exactly as the
+/// fail-closed default did. Owner, owning group, and named-user/named-group
+/// ACL entries are emitted as allow ACEs for their mapped SIDs; an unmapped
+/// ID is omitted, so it grants nothing. When no ACL is present, owner and
+/// group permissions come from the XFS mode; when an ACL is present it
+/// supplies all entry permissions and its mask limits named entries, the
+/// owning group, and named users/groups (the owning user and `other` are
+/// unmasked). A present but malformed ACL fails closed.
+pub fn entry_security_sddl_with_mapping(
+    mode: u16,
+    acl_access: Option<&[u8]>,
+    owner: Option<PosixOwner>,
+    id_map: &PosixIdMap,
+) -> String {
+    let mut sddl = String::from(ENTRY_SECURITY_BASE_SDDL);
+    let parsed_acl = match acl_access {
+        Some(acl) => match parse_posix_acl(acl) {
+            Some(parsed) => Some(parsed),
+            None => return sddl,
+        },
+        None => None,
+    };
+    let (
+        owner_perms,
+        group_obj_perms,
+        mask,
+        other_perms,
+        named_users,
+        named_groups,
+    ) = match parsed_acl {
+        Some(acl) => (
+            acl.owner,
+            acl.group_obj,
+            acl.mask,
+            acl.other,
+            acl.named_users,
+            acl.named_groups,
+        ),
+        None => (
+            ((mode >> 6) & 0o007) as u8,
+            ((mode >> 3) & 0o007) as u8,
+            None,
+            (mode & 0o007) as u8,
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    let effective = |perms: u8| match mask {
+        Some(mask) => perms & mask,
+        None => perms,
+    };
+    if let Some(owner) = owner {
+        push_mapped_ace(&mut sddl, owner_perms, id_map.resolve_uid(owner.uid));
+        push_mapped_ace(
+            &mut sddl,
+            effective(group_obj_perms),
+            id_map.resolve_gid(owner.gid),
+        );
+    }
+    for (uid, perms) in named_users {
+        push_mapped_ace(&mut sddl, effective(perms), id_map.resolve_uid(uid));
+    }
+    for (gid, perms) in named_groups {
+        push_mapped_ace(&mut sddl, effective(perms), id_map.resolve_gid(gid));
+    }
+    if other_perms & 0o004 != 0 {
+        sddl.push_str("(A;;FR;;;BU)");
+    }
+    if other_perms & 0o001 != 0 {
+        sddl.push_str("(A;;FX;;;BU)");
+    }
+    sddl
+}
+
+/// Build the Windows security descriptor SDDL for one mounted entry with the
+/// default fail-closed mapping (every local user is POSIX `other`).
 ///
 /// SYSTEM and Administrators always have full control. Builtin Users get
 /// only the read/execute rights the XFS "other" permission bits allow
 /// (or the access ACL's `other` entry when one is present), so a 0600
 /// file or 0700 directory is not readable by every local user. Owner and
-/// group SIDs are not mapped here: the WinFsp callback has no caller
-/// identity or uid-to-SID table, so the strict default treats every
-/// local user as "other" until a mapping policy is chosen.
+/// group SIDs are not mapped by this default; use
+/// [`entry_security_sddl_with_mapping`] with a [`PosixIdMap`] to map them.
 pub fn entry_security_sddl(mode: u16, acl_access: Option<&[u8]>) -> String {
-    let perms = match acl_access {
-        Some(acl) => acl_other_permissions(acl),
-        None => (mode & 0o007) as u8,
-    };
-    let mut sddl = String::from(ENTRY_SECURITY_BASE_SDDL);
-    if perms & 0o004 != 0 {
-        sddl.push_str("(A;;FR;;;BU)");
-    }
-    if perms & 0o001 != 0 {
-        sddl.push_str("(A;;FX;;;BU)");
-    }
-    sddl
+    entry_security_sddl_with_mapping(mode, acl_access, None, &PosixIdMap::default())
 }
 
 /// What to do with the in-memory read-write overlay when the user
@@ -242,6 +558,9 @@ pub struct Mount {
     /// `ReadOnly` and every mutating callback returns
     /// `STATUS_MEDIA_WRITE_PROTECTED` (under `feature = "mount"`).
     pub write_mode: WriteMode,
+    /// Configurable POSIX UID/GID to Windows SID mapping used by the
+    /// WinFsp security callbacks. Empty by default (fail-closed).
+    pub id_map: PosixIdMap,
 }
 
 // `Filesystem` is `Send + Sync` (it holds an `Arc<dyn BlockRead>`),
@@ -326,6 +645,7 @@ impl Mount {
             mutation_lock: std::sync::Mutex::new(()),
             dismount_policy: DismountPolicy::default(),
             write_mode: WriteMode::default(),
+            id_map: PosixIdMap::default(),
         })
     }
 
@@ -390,7 +710,16 @@ impl Mount {
             mutation_lock: std::sync::Mutex::new(()),
             dismount_policy: DismountPolicy::default(),
             write_mode: WriteMode::default(),
+            id_map: PosixIdMap::default(),
         })
+    }
+
+    /// Configure the POSIX UID/GID to Windows SID mapping policy used by
+    /// the per-entry security descriptors. Builder-style — chained after
+    /// `open` / `open_direct` / `open_partition`.
+    pub fn with_id_map(mut self, id_map: PosixIdMap) -> Self {
+        self.id_map = id_map;
+        self
     }
 
     /// Configure the dismount policy. Builder-style — chained after
@@ -1488,7 +1817,7 @@ mod winfsp_adapter {
             // Overlay-first lookup. A `Deleted` tombstone hides any
             // underlay file even if get_security_by_name is the first
             // touchpoint after a delete.
-            let (attrs, mode, acl) = match self.mount.overlay.lookup(&unix_path) {
+            let (attrs, mode, acl, owner) = match self.mount.overlay.lookup(&unix_path) {
                 OverlayLookup::Deleted => return Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
                 OverlayLookup::Hit(entry) => {
                     let a = if entry.is_dir() {
@@ -1505,7 +1834,7 @@ mod winfsp_adapter {
                     } else {
                         FILE_ATTRIBUTE_NORMAL.0
                     };
-                    (a, entry.mode(), None)
+                    (a, entry.mode(), None, None)
                 }
                 OverlayLookup::Miss => {
                     let inode = lookup(self.fs(), &unix_path)?;
@@ -1519,10 +1848,23 @@ mod winfsp_adapter {
                                 .ok()
                                 .flatten()
                         });
-                    (file_attributes(&inode, read_only), inode.mode, acl)
+                    (
+                        file_attributes(&inode, read_only),
+                        inode.mode,
+                        acl,
+                        Some(super::PosixOwner {
+                            uid: inode.uid,
+                            gid: inode.gid,
+                        }),
+                    )
                 }
             };
-            let sddl = super::entry_security_sddl(mode, acl.as_deref());
+            let sddl = super::entry_security_sddl_with_mapping(
+                mode,
+                acl.as_deref(),
+                owner,
+                &self.mount.id_map,
+            );
             let descriptor = entry_security_descriptor(&sddl);
             if let Some(buf) = security_descriptor {
                 if buf.len() < descriptor.len() {
@@ -1803,9 +2145,9 @@ mod winfsp_adapter {
             security_descriptor: Option<&mut [c_void]>,
         ) -> FspResult<u64> {
             let unix_path = context.file.path();
-            let (mode, acl) = match self.mount.overlay.lookup(&unix_path) {
+            let (mode, acl, owner) = match self.mount.overlay.lookup(&unix_path) {
                 OverlayLookup::Deleted => return Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
-                OverlayLookup::Hit(entry) => (entry.mode(), None),
+                OverlayLookup::Hit(entry) => (entry.mode(), None, None),
                 OverlayLookup::Miss => {
                     let inode = lookup(self.fs(), &unix_path)?;
                     let acl = self
@@ -1818,10 +2160,22 @@ mod winfsp_adapter {
                                 .ok()
                                 .flatten()
                         });
-                    (inode.mode, acl)
+                    (
+                        inode.mode,
+                        acl,
+                        Some(super::PosixOwner {
+                            uid: inode.uid,
+                            gid: inode.gid,
+                        }),
+                    )
                 }
             };
-            let sddl = super::entry_security_sddl(mode, acl.as_deref());
+            let sddl = super::entry_security_sddl_with_mapping(
+                mode,
+                acl.as_deref(),
+                owner,
+                &self.mount.id_map,
+            );
             let descriptor = entry_security_descriptor(&sddl);
             if let Some(buf) = security_descriptor {
                 if buf.len() >= descriptor.len() {
