@@ -34,6 +34,44 @@ use std::sync::RwLock;
 #[cfg(feature = "overlay-sidecar")]
 use crate::image_file::ImageFile;
 
+
+/// Largest single file the in-memory overlay will hold (64 MiB).
+pub const MAX_OVERLAY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest total payload the in-memory overlay will hold (256 MiB).
+pub const MAX_OVERLAY_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest number of paths (entries and tombstones) the overlay will hold.
+pub const MAX_OVERLAY_ENTRIES: usize = 65_536;
+
+/// Resource limits for one overlay. The defaults bound what a workload can
+/// make the driver allocate in memory (#103).
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayLimits {
+    pub max_file_bytes: u64,
+    pub max_total_bytes: u64,
+    pub max_entries: usize,
+}
+
+impl Default for OverlayLimits {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: MAX_OVERLAY_FILE_BYTES,
+            max_total_bytes: MAX_OVERLAY_TOTAL_BYTES,
+            max_entries: MAX_OVERLAY_ENTRIES,
+        }
+    }
+}
+
+/// Why staging a change in the overlay was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayError {
+    /// The new file size exceeds the per-file cap.
+    FileTooLarge,
+    /// The new payload would exceed the overlay's total byte cap.
+    TotalTooLarge,
+    /// The new path would exceed the overlay's entry cap.
+    TooManyEntries,
+}
+
 /// Per-path overlay state. Each variant carries the full bytes / metadata
 /// the read-side callbacks need so a `Hit` is self-contained — neither
 /// `read` nor `get_file_info` needs to touch the underlay once a path is
@@ -144,6 +182,8 @@ pub struct Overlay {
     /// Path → overlay state. Paths are stored normalised
     /// (leading `/`, no trailing `/`, `.`/`..` resolved).
     entries: RwLock<BTreeMap<String, OverlayEntry>>,
+    /// Bounds on in-memory growth.
+    limits: OverlayLimits,
     /// The file the overlay lies over, which saving the overlay must not
     /// replace. `None` for a device, or if there is no underlay.
     #[cfg(feature = "overlay-sidecar")]
@@ -160,8 +200,15 @@ impl Overlay {
     /// Construct an empty overlay. All paths Miss until the first
     /// `create_file` / `write_file` / `create_dir` / `delete` call.
     pub fn new() -> Self {
+        Self::with_limits(OverlayLimits::default())
+    }
+
+    /// An empty overlay with explicit limits. Used by tests to exercise
+    /// the budget without allocating the production default.
+    pub fn with_limits(limits: OverlayLimits) -> Self {
         Self {
             entries: RwLock::new(BTreeMap::new()),
+            limits,
             #[cfg(feature = "overlay-sidecar")]
             image: None,
         }
@@ -175,6 +222,18 @@ impl Overlay {
             image: ImageFile::new(image),
             ..Self::new()
         }
+    }
+
+    /// The per-file cap this overlay enforces.
+    pub fn max_file_bytes(&self) -> u64 {
+        self.limits.max_file_bytes
+    }
+
+    /// Refuse a proposed new file size before the caller allocates it.
+    pub fn check_new_size(&self, path: &str, new_len: u64) -> Result<(), OverlayError> {
+        let key = normalize_path(path);
+        let map = self.entries.read().expect("overlay lock poisoned");
+        check_budget(&map, &key, new_len, &self.limits)
     }
 
     #[cfg(feature = "overlay-sidecar")]
@@ -216,8 +275,19 @@ impl Overlay {
     /// marked Created we keep it as Created (a brand-new file's
     /// subsequent writes are still creations from the underlay's POV).
     pub fn write_file(&self, path: &str, content: Vec<u8>, mode: u16) {
+        let _ = self.try_write_file(path, content, mode);
+    }
+
+    /// Stage `path` as MODIFIED, refusing changes over the overlay budget.
+    pub fn try_write_file(
+        &self,
+        path: &str,
+        content: Vec<u8>,
+        mode: u16,
+    ) -> Result<(), OverlayError> {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
+        check_budget(&map, &key, content.len() as u64, &self.limits)?;
         recreate_hidden_ancestors(&mut map, &key);
         let mtime = now_seconds();
         match map.get(&key) {
@@ -255,6 +325,7 @@ impl Overlay {
                 );
             }
         }
+        Ok(())
     }
 
     /// Stage `path` as a brand-new file (no underlay counterpart).
@@ -263,8 +334,19 @@ impl Overlay {
     /// becomes Created (the tombstone is lifted). Deleted directories
     /// above it are created again, without what the underlay has in them.
     pub fn create_file(&self, path: &str, content: Vec<u8>, mode: u16) {
+        let _ = self.try_create_file(path, content, mode);
+    }
+
+    /// Stage `path` as a brand-new file, refusing changes over budget.
+    pub fn try_create_file(
+        &self,
+        path: &str,
+        content: Vec<u8>,
+        mode: u16,
+    ) -> Result<(), OverlayError> {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
+        check_budget(&map, &key, content.len() as u64, &self.limits)?;
         recreate_hidden_ancestors(&mut map, &key);
         map.insert(
             key,
@@ -274,16 +356,24 @@ impl Overlay {
                 mtime: now_seconds(),
             },
         );
+        Ok(())
     }
 
     /// Stage `path` as a brand-new directory. One that takes a deleted
     /// path's place is opaque: the underlay's files there stay gone.
     /// Deleted directories above it are created again, as for a file.
     pub fn create_dir(&self, path: &str, mode: u16) {
+        let _ = self.try_create_dir(path, mode);
+    }
+
+    /// Stage `path` as a brand-new directory, refusing changes over budget.
+    pub fn try_create_dir(&self, path: &str, mode: u16) -> Result<(), OverlayError> {
         let key = normalize_path(path);
         let mut map = self.entries.write().expect("overlay lock poisoned");
+        check_budget(&map, &key, 0, &self.limits)?;
         recreate_hidden_ancestors(&mut map, &key);
         insert_dir(&mut map, &key, mode);
+        Ok(())
     }
 
     /// Whether whatever the underlay has beneath `path` is hidden, so that a
@@ -556,6 +646,46 @@ pub fn normalize_path(input: &str) -> String {
         out.push_str(s);
     }
     out
+}
+
+/// Check that replacing `key` with `new_len` bytes fits the overlay budget.
+fn check_budget(
+    map: &BTreeMap<String, OverlayEntry>,
+    key: &str,
+    new_len: u64,
+    limits: &OverlayLimits,
+) -> Result<(), OverlayError> {
+    if new_len > limits.max_file_bytes {
+        return Err(OverlayError::FileTooLarge);
+    }
+    // Deleted or hidden ancestors are recreated as directories, so count
+    // them too; a missing ordinary ancestor is not staged by this insert.
+    let recreated = ancestors(key)
+        .filter(|a| match map.get(*a) {
+            Some(entry) => entry.is_deleted(),
+            None => underlay_hidden_above(map, a),
+        })
+        .count();
+    let needed = usize::from(!map.contains_key(key)) + recreated;
+    if map.len().saturating_add(needed) > limits.max_entries {
+        return Err(OverlayError::TooManyEntries);
+    }
+    if new_len == 0 {
+        return Ok(());
+    }
+    let mut total = 0u64;
+    for (path, entry) in map.iter() {
+        if path == key {
+            continue;
+        }
+        if let Some(content) = entry.content() {
+            total = total.saturating_add(content.len() as u64);
+        }
+    }
+    if total.saturating_add(new_len) > limits.max_total_bytes {
+        return Err(OverlayError::TotalTooLarge);
+    }
+    Ok(())
 }
 
 /// Current wall-clock time as unix-epoch seconds. Falls back to 0 if

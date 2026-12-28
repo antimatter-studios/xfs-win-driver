@@ -30,7 +30,10 @@ use fs_xfs::Filesystem;
 use winfsp_fs_skeleton::device::{BlockSource, FileSource};
 use winfsp_fs_skeleton::partition;
 
-use crate::overlay::{is_beneath, normalize_path, Overlay, OverlayEntry, OverlayLookup};
+use crate::overlay::{
+    is_beneath, normalize_path, Overlay, OverlayEntry, OverlayError, OverlayLookup,
+    MAX_OVERLAY_FILE_BYTES,
+};
 #[cfg(feature = "overlay-sidecar")]
 use crate::replace_file::replace_file;
 
@@ -138,6 +141,9 @@ pub struct Mount {
     /// platform field so the overlay's behaviour can be exercised via
     /// the integration tests on macOS without WinFsp linked in.
     pub overlay: Arc<Overlay>,
+    /// Serialises read-modify-write mutations (write, resize, overwrite,
+    /// rename) so concurrent handles cannot lose each other's changes.
+    mutation_lock: std::sync::Mutex<()>,
     /// What to do with the overlay on dismount. Configured via the CLI
     /// `--scratch-*` flags; defaults to `Discard`.
     pub dismount_policy: DismountPolicy,
@@ -158,6 +164,8 @@ pub enum CreateError {
     /// Looking up the name in the image failed, and not because it is
     /// absent: the volume is damaged or the device refused a read.
     Underlay(fs_xfs::Error),
+    /// The overlay had no room for the new entry.
+    Overlay(OverlayError),
 }
 
 impl CreateError {
@@ -166,7 +174,26 @@ impl CreateError {
         match self {
             CreateError::Exists => ntstatus::OBJECT_NAME_COLLISION,
             CreateError::Underlay(err) => ntstatus_for(err),
+            CreateError::Overlay(OverlayError::TooManyEntries) => {
+                ntstatus::INSUFFICIENT_RESOURCES
+            }
+            CreateError::Overlay(_) => ntstatus::DISK_FULL,
         }
+    }
+}
+
+/// Round a logical size up to the 4 KiB allocation unit, saturating at the
+/// largest multiple that fits in `u64` instead of overflowing (#103).
+pub fn allocation_size_for(file_size: u64) -> u64 {
+    file_size.saturating_add(4095) & !4095
+}
+
+/// Portable wording for an overlay refusal.
+fn overlay_error_str(err: OverlayError) -> &'static str {
+    match err {
+        OverlayError::FileTooLarge => "overlay full: file too large",
+        OverlayError::TotalTooLarge => "overlay full: total size exceeded",
+        OverlayError::TooManyEntries => "overlay full: too many entries",
     }
 }
 
@@ -205,6 +232,7 @@ impl Mount {
             fs,
             image: image.to_path_buf(),
             overlay: Arc::new(Overlay::over(image)),
+            mutation_lock: std::sync::Mutex::new(()),
             dismount_policy: DismountPolicy::default(),
             write_mode: WriteMode::default(),
         })
@@ -247,6 +275,7 @@ impl Mount {
             fs,
             image: image.to_path_buf(),
             overlay: Arc::new(Overlay::over(image)),
+            mutation_lock: std::sync::Mutex::new(()),
             dismount_policy: DismountPolicy::default(),
             write_mode: WriteMode::default(),
         })
@@ -286,6 +315,9 @@ impl Mount {
     /// callers that already hold an `Inode` (the WinFsp context caches
     /// one) and so have nothing left to open from.
     fn read_whole(&self, inode: &Inode) -> std::result::Result<Vec<u8>, &'static str> {
+        if inode.size > MAX_OVERLAY_FILE_BYTES {
+            return Err("file too large for the overlay");
+        }
         let (inode, raw) = self
             .fs
             .read_inode_raw(inode.ino)
@@ -322,6 +354,7 @@ impl Mount {
         offset: u64,
         buf: &[u8],
     ) -> std::result::Result<(), &'static str> {
+        let _guard = self.mutation_lock.lock().expect("mutation lock poisoned");
         // Resolve current content + mode from overlay-or-underlay.
         let (mut content, mode) = match self.overlay.lookup(unix_path) {
             OverlayLookup::Hit(OverlayEntry::Created { content, mode, .. })
@@ -341,12 +374,16 @@ impl Mount {
         let end = offset
             .checked_add(buf.len() as u64)
             .ok_or("offset+len overflow")?;
+        self.overlay
+            .check_new_size(unix_path, end)
+            .map_err(overlay_error_str)?;
         if end > content.len() as u64 {
             content.resize(end as usize, 0);
         }
         content[offset as usize..offset as usize + buf.len()].copy_from_slice(buf);
-        self.overlay.write_file(unix_path, content, mode);
-        Ok(())
+        self.overlay
+            .try_write_file(unix_path, content, mode)
+            .map_err(overlay_error_str)
     }
 
     /// Truncate or zero-extend `unix_path` to `new_size` through the
@@ -359,6 +396,7 @@ impl Mount {
         unix_path: &str,
         new_size: u64,
     ) -> std::result::Result<(), &'static str> {
+        let _guard = self.mutation_lock.lock().expect("mutation lock poisoned");
         let (mut content, mode) = match self.overlay.lookup(unix_path) {
             OverlayLookup::Hit(OverlayEntry::Created { content, mode, .. })
             | OverlayLookup::Hit(OverlayEntry::Modified { content, mode, .. }) => (content, mode),
@@ -374,9 +412,45 @@ impl Mount {
                 Err(_) => return Err("set_size on missing path"),
             },
         };
+        self.overlay
+            .check_new_size(unix_path, new_size)
+            .map_err(overlay_error_str)?;
         content.resize(new_size as usize, 0);
-        self.overlay.write_file(unix_path, content, mode);
-        Ok(())
+        self.overlay
+            .try_write_file(unix_path, content, mode)
+            .map_err(overlay_error_str)
+    }
+
+    /// WinFsp `overwrite`: truncate the file to zero length and return the
+    /// bounded, 4 KiB-rounded allocation hint. Never pre-allocates content
+    /// from the caller's (possibly enormous) hint (#103).
+    pub fn overwrite_path(
+        &self,
+        unix_path: &str,
+        allocation_size: u64,
+    ) -> std::result::Result<u64, &'static str> {
+        let _guard = self.mutation_lock.lock().expect("mutation lock poisoned");
+        let mode = match self.overlay.lookup(unix_path) {
+            OverlayLookup::Hit(OverlayEntry::Created { mode, .. })
+            | OverlayLookup::Hit(OverlayEntry::Modified { mode, .. }) => mode,
+            OverlayLookup::Hit(OverlayEntry::CreatedDir { .. }) => {
+                return Err("overwrite on directory")
+            }
+            OverlayLookup::Hit(OverlayEntry::Deleted) | OverlayLookup::Deleted => {
+                return Err("overwrite on tombstoned path")
+            }
+            OverlayLookup::Miss => match self.fs.lookup_path(unix_path) {
+                Ok(inode) if inode.is_regular_file() => inode.mode,
+                Ok(_) => return Err("overwrite on non-regular underlay entry"),
+                Err(_) => return Err("overwrite on missing path"),
+            },
+        };
+        self.overlay
+            .try_write_file(unix_path, Vec::new(), mode)
+            .map_err(overlay_error_str)?;
+        Ok(allocation_size
+            .checked_next_multiple_of(4096)
+            .unwrap_or(u64::MAX - 4095))
     }
 
     /// Create a file or directory at `unix_path`, staged in the overlay.
@@ -407,9 +481,13 @@ impl Mount {
             },
         }
         if is_dir {
-            self.overlay.create_dir(unix_path, 0o040755);
+            self.overlay
+                .try_create_dir(unix_path, 0o040755)
+                .map_err(CreateError::Overlay)?;
         } else {
-            self.overlay.create_file(unix_path, Vec::new(), 0o100644);
+            self.overlay
+                .try_create_file(unix_path, Vec::new(), 0o100644)
+                .map_err(CreateError::Overlay)?;
         }
         Ok(())
     }
@@ -446,6 +524,7 @@ impl Mount {
         if from == to {
             return Ok(());
         }
+        let _guard = self.mutation_lock.lock().expect("mutation lock poisoned");
 
         // Resolve the source content, promoting from the underlay when
         // the overlay has never seen it.
@@ -505,7 +584,9 @@ impl Mount {
             let hides_image = !matches!(self.fs.lookup_path(to), Err(fs_xfs::Error::NotFound));
             return self.overlay.move_dir(from, to, from_image, hides_image);
         }
-        self.overlay.create_file(to, content, mode);
+        self.overlay
+            .try_create_file(to, content, mode)
+            .map_err(overlay_error_str)?;
         self.overlay.delete(from);
         Ok(())
     }
@@ -835,6 +916,12 @@ pub mod ntstatus {
     pub const IO_ERROR: i32 = 0xC000_0185_u32 as i32;
     /// `STATUS_FILE_CORRUPT_ERROR`.
     pub const FILE_CORRUPT_ERROR: i32 = 0xC000_0102_u32 as i32;
+    /// `STATUS_DISK_FULL`: the overlay's byte budget is exhausted.
+    pub const DISK_FULL: i32 = 0xC000_007F_u32 as i32;
+    /// `STATUS_INSUFFICIENT_RESOURCES`: the overlay's entry budget is exhausted.
+    pub const INSUFFICIENT_RESOURCES: i32 = 0xC000_009A_u32 as i32;
+    /// `STATUS_NOT_SUPPORTED`.
+    pub const NOT_SUPPORTED: i32 = 0xC000_00BB_u32 as i32;
 }
 
 /// The NTSTATUS, as its raw value, that a reader error is returned to
@@ -1012,7 +1099,7 @@ mod winfsp_adapter {
     use fs_xfs::inode::{FileType, Inode};
     use fs_xfs::Filesystem;
 
-    use super::{Mount, OverlayEntry, OverlayLookup, WriteMode};
+    use super::{Mount, OverlayEntry, OverlayError, OverlayLookup, WriteMode};
     use crate::open_files::{OpenFile, OpenFiles};
 
     /// IO_REPARSE_TAG_SYMLINK — Microsoft public symlink tag. We surface
@@ -1074,7 +1161,7 @@ mod winfsp_adapter {
         info.file_size = inode.size;
         // Round allocation up to 4 KiB. XFS doesn't track on-disk
         // allocation distinct from logical size for our purposes.
-        info.allocation_size = (inode.size + 4095) & !4095;
+        info.allocation_size = super::allocation_size_for(inode.size);
         let ft = unix_to_filetime(inode.mtime.sec, inode.mtime.nsec);
         info.creation_time = ft;
         info.last_access_time = ft;
@@ -1103,7 +1190,7 @@ mod winfsp_adapter {
         info.file_attributes = a;
         info.reparse_tag = 0;
         info.file_size = entry.content().map(|c| c.len() as u64).unwrap_or(0);
-        info.allocation_size = (info.file_size + 4095) & !4095;
+        info.allocation_size = super::allocation_size_for(info.file_size);
         // The overlay stamps entries with unsigned seconds; the shared
         // converter takes signed. Checked rather than cast: `u64::MAX
         // as i64` is -1, which would render as 1969.
@@ -1129,9 +1216,25 @@ mod winfsp_adapter {
     /// has already read and discarded them, so this is a second read --
     /// the cost a handle-style reader API would remove.
     fn read_whole(fs: &Filesystem, inode: &Inode) -> FspResult<Vec<u8>> {
+        if inode.size > super::MAX_OVERLAY_FILE_BYTES {
+            return Err(winfsp::FspError::from(
+                windows::Win32::Foundation::NTSTATUS(super::ntstatus::DISK_FULL),
+            ));
+        }
         let (inode, raw) = fs.read_inode_raw(inode.ino).map_err(err_to_status)?;
         fs.read_file(&inode, &raw)
             .map_err(|e| err_to_status(e).into())
+    }
+
+    /// Map an overlay budget refusal to the NTSTATUS Windows expects.
+    fn overlay_error_status(err: OverlayError) -> winfsp::FspError {
+        let raw = match err {
+            OverlayError::TooManyEntries => super::ntstatus::INSUFFICIENT_RESOURCES,
+            OverlayError::FileTooLarge | OverlayError::TotalTooLarge => {
+                super::ntstatus::DISK_FULL
+            }
+        };
+        winfsp::FspError::from(windows::Win32::Foundation::NTSTATUS(raw))
     }
 
     /// Map an `fs_xfs::Error` to an NTSTATUS suitable for returning
@@ -1570,15 +1673,34 @@ mod winfsp_adapter {
         // through if symlink-traversal is needed.
         // -----------------------------------------------------------------
 
+        fn get_security(
+            &self,
+            _context: &Self::FileContext,
+            security_descriptor: Option<&mut [c_void]>,
+        ) -> FspResult<u64> {
+            let descriptor = volume_security_descriptor();
+            if let Some(buf) = security_descriptor {
+                if buf.len() >= descriptor.len() {
+                    let dst = unsafe {
+                        std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
+                    };
+                    dst[..descriptor.len()].copy_from_slice(descriptor);
+                }
+            }
+            Ok(descriptor.len() as u64)
+        }
+
         fn set_security(
             &self,
             _context: &Self::FileContext,
             _security_information: u32,
             _modification_descriptor: ModificationDescriptor,
         ) -> FspResult<()> {
-            // Pretend success so apps that always set security on open
-            // (Office, etc.) don't error out. We don't synthesise SDs.
-            Ok(())
+            // The descriptor is fixed per volume; instead of pretending a
+            // change was stored, report explicitly that it was not (#104).
+            Err(winfsp::FspError::from(
+                windows::Win32::Foundation::NTSTATUS(super::ntstatus::NOT_SUPPORTED),
+            ))
         }
 
         // -----------------------------------------------------------------
@@ -1645,14 +1767,13 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_INVALID_DEVICE_REQUEST.into());
             }
-            // Read-modify-write. Race resolution: if two concurrent
-            // writes hit the same path, both will independently compute
-            // their patched buffer and the second `write_file` insertion
-            // wins. The overlay's RwLock serialises the two map
-            // insertions, but the read-modify-write is NOT atomic —
-            // overlapping concurrent writes to the same path could lose
-            // one of them. WinFsp's per-handle dispatch makes this
-            // unlikely in practice (one handle = sequential writes).
+            // Read-modify-write serialised with every other mutation by
+            // the mount's mutation lock (#104).
+            let _guard = self
+                .mount
+                .mutation_lock
+                .lock()
+                .expect("mutation lock poisoned");
             let (mut content, mode) = self.read_full(&context.file.path())?;
             let effective_offset = if write_to_eof {
                 content.len() as u64
@@ -1668,7 +1789,7 @@ mod winfsp_adapter {
                 let cur_size = content.len() as u64;
                 if effective_offset >= cur_size {
                     file_info.file_size = cur_size;
-                    file_info.allocation_size = (cur_size + 4095) & !4095;
+                    file_info.allocation_size = super::allocation_size_for(cur_size);
                     return Ok(0);
                 }
                 let take = ((cur_size - effective_offset) as usize).min(buffer.len());
@@ -1676,13 +1797,18 @@ mod winfsp_adapter {
                     .copy_from_slice(&buffer[..take]);
                 self.mount
                     .overlay
-                    .write_file(&context.file.path(), content, mode);
+                    .try_write_file(&context.file.path(), content, mode)
+                    .map_err(overlay_error_status)?;
                 if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                     populate_overlay_file_info(&entry, file_info, self.is_read_only());
                 }
                 return Ok(take as u32);
             }
             // Unconstrained: extend the buffer if the write goes past EOF.
+            self.mount
+                .overlay
+                .check_new_size(&context.file.path(), end)
+                .map_err(overlay_error_status)?;
             if end > content.len() as u64 {
                 content.resize(end as usize, 0);
             }
@@ -1690,7 +1816,8 @@ mod winfsp_adapter {
                 .copy_from_slice(buffer);
             self.mount
                 .overlay
-                .write_file(&context.file.path(), content, mode);
+                .try_write_file(&context.file.path(), content, mode)
+                .map_err(overlay_error_status)?;
             if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 populate_overlay_file_info(&entry, file_info, self.is_read_only());
             }
@@ -1708,11 +1835,21 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_INVALID_DEVICE_REQUEST.into());
             }
+            let _guard = self
+                .mount
+                .mutation_lock
+                .lock()
+                .expect("mutation lock poisoned");
             let (mut content, mode) = self.read_full(&context.file.path())?;
+            self.mount
+                .overlay
+                .check_new_size(&context.file.path(), new_size)
+                .map_err(overlay_error_status)?;
             content.resize(new_size as usize, 0);
             self.mount
                 .overlay
-                .write_file(&context.file.path(), content, mode);
+                .try_write_file(&context.file.path(), content, mode)
+                .map_err(overlay_error_status)?;
             if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 populate_overlay_file_info(&entry, file_info, self.is_read_only());
             }
@@ -1732,14 +1869,24 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_INVALID_DEVICE_REQUEST.into());
             }
-            // Equivalent to truncate-to-zero. Allocation hint is
-            // honoured as a content pre-allocation but kept all-zero.
-            let buf = vec![0u8; allocation_size.min(0) as usize];
-            self.mount
-                .overlay
-                .write_file(&context.file.path(), buf, 0o100644);
+            let allocated = self
+                .mount
+                .overwrite_path(&context.file.path(), allocation_size)
+                .map_err(|msg| match msg {
+                    "overlay full: too many entries" => overlay_error_status(
+                        OverlayError::TooManyEntries,
+                    ),
+                    "overlay full: file too large" => {
+                        overlay_error_status(OverlayError::FileTooLarge)
+                    }
+                    "overlay full: total size exceeded" => {
+                        overlay_error_status(OverlayError::TotalTooLarge)
+                    }
+                    _ => winfsp::FspError::from(STATUS_INVALID_DEVICE_REQUEST),
+                })?;
             if let OverlayLookup::Hit(entry) = self.mount.overlay.lookup(&context.file.path()) {
                 populate_overlay_file_info(&entry, file_info, self.is_read_only());
+                file_info.allocation_size = allocated;
             }
             Ok(())
         }
@@ -1940,6 +2087,9 @@ mod winfsp_adapter {
     /// then the current directory, then PATH; preloading the registered
     /// full path makes the later delay-load resolve the already-loaded
     /// module instead of whatever a writable search directory holds.
+    ///
+    /// Any future entry point that initializes WinFsp must call this first;
+    /// `tests/security_posture.rs` guards that invariant (#104).
     fn preload_winfsp() -> Result<()> {
         let install_dir = read_winfsp_install_dir(w!("SOFTWARE\\WOW6432Node\\WinFsp"))
             .or_else(|| read_winfsp_install_dir(w!("SOFTWARE\\WinFsp")))
