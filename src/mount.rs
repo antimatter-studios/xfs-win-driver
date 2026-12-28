@@ -77,6 +77,97 @@ impl BlockRead for PartitionDevice {
     }
 }
 
+/// Byte offset and length of a partition slice, using the partition's
+/// own logical sector size (512 on classic disks, 4096 on 4Kn devices).
+///
+/// Both products and their sum are checked: a corrupted partition table
+/// must fail to mount rather than wrap around to a random offset or a
+/// slice that runs past the device.
+pub fn partition_byte_range(
+    p: &partition::Partition,
+    device_size: u64,
+) -> Result<(u64, u64)> {
+    let sector = p.sector_size;
+    if sector == 0 || !sector.is_power_of_two() {
+        bail!("implausible partition logical sector size: {sector}");
+    }
+    let base = p
+        .start_lba
+        .checked_mul(sector)
+        .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
+    let len = p
+        .num_sectors
+        .checked_mul(sector)
+        .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
+    let end = base
+        .checked_add(len)
+        .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
+    if end > device_size {
+        bail!("partition extends past device end: {end} > {device_size} bytes");
+    }
+    Ok((base, len))
+}
+
+/// SDDL base every entry starts from: SYSTEM and Administrators keep
+/// full control, and the owner/group/other bits decide what Builtin
+/// Users may read or traverse.
+const ENTRY_SECURITY_BASE_SDDL: &str = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
+/// Permission bits the POSIX access ACL grants `other`. Returns `None`
+/// when there is no ACL to consult; a present but malformed ACL yields
+/// `Some(0)` so a damaged attribute fork fails closed.
+fn acl_other_permissions(acl: &[u8]) -> u8 {
+    const VERSION: u32 = 2;
+    const OTHER_TAG: u16 = 0x20;
+    if acl.len() < 4 {
+        return 0;
+    }
+    let version = u32::from_le_bytes(acl[0..4].try_into().expect("4 bytes"));
+    if version != VERSION {
+        return 0;
+    }
+    let entries = &acl[4..];
+    if !entries.len().is_multiple_of(8) {
+        return 0;
+    }
+    let mut other = None;
+    for entry in entries.as_chunks::<8>().0 {
+        let tag = u16::from_le_bytes(entry[0..2].try_into().expect("2 bytes"));
+        let perm = u16::from_le_bytes(entry[2..4].try_into().expect("2 bytes")) as u8;
+        if tag == OTHER_TAG {
+            if other.is_some() {
+                return 0;
+            }
+            other = Some(perm & 0o007);
+        }
+    }
+    other.unwrap_or(0)
+}
+
+/// Build the Windows security descriptor SDDL for one mounted entry.
+///
+/// SYSTEM and Administrators always have full control. Builtin Users get
+/// only the read/execute rights the XFS "other" permission bits allow
+/// (or the access ACL's `other` entry when one is present), so a 0600
+/// file or 0700 directory is not readable by every local user. Owner and
+/// group SIDs are not mapped here: the WinFsp callback has no caller
+/// identity or uid-to-SID table, so the strict default treats every
+/// local user as "other" until a mapping policy is chosen.
+pub fn entry_security_sddl(mode: u16, acl_access: Option<&[u8]>) -> String {
+    let perms = match acl_access {
+        Some(acl) => acl_other_permissions(acl),
+        None => (mode & 0o007) as u8,
+    };
+    let mut sddl = String::from(ENTRY_SECURITY_BASE_SDDL);
+    if perms & 0o004 != 0 {
+        sddl.push_str("(A;;FR;;;BU)");
+    }
+    if perms & 0o001 != 0 {
+        sddl.push_str("(A;;FX;;;BU)");
+    }
+    sddl
+}
+
 /// What to do with the in-memory read-write overlay when the user
 /// presses Ctrl-C / dismounts. This driver never writes to the volume,
 /// so any writes the user made through the WinFsp surface are
@@ -243,6 +334,17 @@ impl Mount {
     /// size before handing the slice to `Filesystem::open`.
     pub fn open_partition(image: &Path, n: usize) -> Result<Self> {
         let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(image)?);
+        Self::open_partition_from_source(image, src, n)
+    }
+
+    /// Open the Nth partition (1-indexed) from an already opened block
+    /// source, using the source's logical sector size for both partition
+    /// table parsing and the mounted slice's byte offset and length.
+    pub fn open_partition_from_source(
+        image: &Path,
+        src: Arc<dyn BlockSource>,
+        n: usize,
+    ) -> Result<Self> {
         let parts = partition::list_from_source(src.as_ref())
             .with_context(|| format!("listing partitions in {}", image.display()))?;
         if parts.is_empty() {
@@ -252,8 +354,18 @@ impl Mount {
             bail!("--part {n} out of range (1..={})", parts.len());
         }
         let p = &parts[n - 1];
-        let base = p.start_lba * 512;
-        let len = p.num_sectors * 512;
+        let sector = p.sector_size;
+        if sector == 0 || !sector.is_power_of_two() {
+            bail!("implausible partition logical sector size: {sector}");
+        }
+        let base = p
+            .start_lba
+            .checked_mul(sector)
+            .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
+        let len = p
+            .num_sectors
+            .checked_mul(sector)
+            .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
         let end = base
             .checked_add(len)
             .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
@@ -1376,10 +1488,10 @@ mod winfsp_adapter {
             // Overlay-first lookup. A `Deleted` tombstone hides any
             // underlay file even if get_security_by_name is the first
             // touchpoint after a delete.
-            let attrs = match self.mount.overlay.lookup(&unix_path) {
+            let (attrs, mode, acl) = match self.mount.overlay.lookup(&unix_path) {
                 OverlayLookup::Deleted => return Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
                 OverlayLookup::Hit(entry) => {
-                    if entry.is_dir() {
+                    let a = if entry.is_dir() {
                         let mut a = if read_only {
                             FILE_ATTRIBUTE_READONLY.0
                         } else {
@@ -1392,14 +1504,26 @@ mod winfsp_adapter {
                         FILE_ATTRIBUTE_READONLY.0
                     } else {
                         FILE_ATTRIBUTE_NORMAL.0
-                    }
+                    };
+                    (a, entry.mode(), None)
                 }
                 OverlayLookup::Miss => {
                     let inode = lookup(self.fs(), &unix_path)?;
-                    file_attributes(&inode, read_only)
+                    let acl = self
+                        .fs()
+                        .read_inode_raw(inode.ino)
+                        .ok()
+                        .and_then(|(inode, raw)| {
+                            self.fs()
+                                .get_xattr(&inode, &raw, b"system.posix_acl_access")
+                                .ok()
+                                .flatten()
+                        });
+                    (file_attributes(&inode, read_only), inode.mode, acl)
                 }
             };
-            let descriptor = volume_security_descriptor();
+            let sddl = super::entry_security_sddl(mode, acl.as_deref());
+            let descriptor = entry_security_descriptor(&sddl);
             if let Some(buf) = security_descriptor {
                 if buf.len() < descriptor.len() {
                     return Ok(FileSecurity {
@@ -1411,7 +1535,7 @@ mod winfsp_adapter {
                 let dst = unsafe {
                     std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
                 };
-                dst[..descriptor.len()].copy_from_slice(descriptor);
+                dst[..descriptor.len()].copy_from_slice(&descriptor);
             }
             Ok(FileSecurity {
                 reparse: false,
@@ -1675,16 +1799,36 @@ mod winfsp_adapter {
 
         fn get_security(
             &self,
-            _context: &Self::FileContext,
+            context: &Self::FileContext,
             security_descriptor: Option<&mut [c_void]>,
         ) -> FspResult<u64> {
-            let descriptor = volume_security_descriptor();
+            let unix_path = context.file.path();
+            let (mode, acl) = match self.mount.overlay.lookup(&unix_path) {
+                OverlayLookup::Deleted => return Err(STATUS_OBJECT_NAME_NOT_FOUND.into()),
+                OverlayLookup::Hit(entry) => (entry.mode(), None),
+                OverlayLookup::Miss => {
+                    let inode = lookup(self.fs(), &unix_path)?;
+                    let acl = self
+                        .fs()
+                        .read_inode_raw(inode.ino)
+                        .ok()
+                        .and_then(|(inode, raw)| {
+                            self.fs()
+                                .get_xattr(&inode, &raw, b"system.posix_acl_access")
+                                .ok()
+                                .flatten()
+                        });
+                    (inode.mode, acl)
+                }
+            };
+            let sddl = super::entry_security_sddl(mode, acl.as_deref());
+            let descriptor = entry_security_descriptor(&sddl);
             if let Some(buf) = security_descriptor {
                 if buf.len() >= descriptor.len() {
                     let dst = unsafe {
                         std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
                     };
-                    dst[..descriptor.len()].copy_from_slice(descriptor);
+                    dst[..descriptor.len()].copy_from_slice(&descriptor);
                 }
             }
             Ok(descriptor.len() as u64)
@@ -2107,28 +2251,39 @@ mod winfsp_adapter {
         Ok(())
     }
 
-    /// Build the volume security descriptor once and cache its bytes.
-    fn volume_security_descriptor() -> &'static [u8] {
-        static DESCRIPTOR: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        DESCRIPTOR.get_or_init(|| {
-            let sddl = HSTRING::from(VOLUME_SECURITY_SDDL);
-            let mut descriptor = PSECURITY_DESCRIPTOR::default();
-            let mut size = 0u32;
-            unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    &sddl,
-                    SDDL_REVISION_1,
-                    &mut descriptor,
-                    Some(&mut size as *mut u32),
-                )
-                .expect("VOLUME_SECURITY_SDDL is a valid security descriptor");
-                let len = GetSecurityDescriptorLength(descriptor) as usize;
-                let bytes =
-                    std::slice::from_raw_parts(descriptor.0.cast::<u8>(), len).to_vec();
-                let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-                bytes
-            }
-        })
+    /// Convert one per-entry SDDL string to its self-relative security
+    /// descriptor bytes, cached by SDDL because there are only a handful
+    /// of permission combinations.
+    fn entry_security_descriptor(sddl: &str) -> Vec<u8> {
+        static CACHE: std::sync::OnceLock<
+            Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        > = std::sync::OnceLock::new();
+        let mut cache = CACHE
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .expect("security descriptor cache poisoned");
+        cache
+            .entry(sddl.to_string())
+            .or_insert_with(|| {
+                let wide = HSTRING::from(sddl);
+                let mut descriptor = PSECURITY_DESCRIPTOR::default();
+                let mut size = 0u32;
+                unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        &wide,
+                        SDDL_REVISION_1,
+                        &mut descriptor,
+                        Some(&mut size as *mut u32),
+                    )
+                    .expect("entry SDDL is a valid security descriptor");
+                    let len = GetSecurityDescriptorLength(descriptor) as usize;
+                    let bytes =
+                        std::slice::from_raw_parts(descriptor.0.cast::<u8>(), len).to_vec();
+                    let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+                    bytes
+                }
+            })
+            .clone()
     }
 
     /// Mount the given XFS source on a Windows mount point.

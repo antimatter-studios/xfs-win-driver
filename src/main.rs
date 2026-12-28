@@ -216,6 +216,19 @@ fn main() -> Result<()> {
 /// `drive` via WinFsp. Blocks until Ctrl-C. On non-Windows hosts (or
 /// when built without `--features mount`), `Mount::run` returns an error
 /// naming what the build lacks.
+/// Reject arguments that cannot survive WinFsp.Launcher's textual
+/// substitution into its CommandLine template. The template quotes its
+/// substitutions, so spaces are fine, but a literal double quote or
+/// control character could close the quote and inject extra options.
+fn check_launcher_argument(name: &str, value: &str) -> Result<()> {
+    if value.contains('"') || value.chars().any(char::is_control) {
+        return Err(anyhow!(
+            "{name} contains a quote or control character, which the WinFsp launcher CommandLine template cannot quote safely: {value:?}"
+        ));
+    }
+    Ok(())
+}
+
 fn cmd_mount(
     disk: &str,
     drive: &str,
@@ -224,6 +237,8 @@ fn cmd_mount(
     _scratch_discard: bool,
     scratch_sidecar: Option<PathBuf>,
 ) -> Result<()> {
+    check_launcher_argument("disk path", disk)?;
+    check_launcher_argument("drive", drive)?;
     // Refused here and not at dismount: by then the overlay holds the
     // user's changes, and there is nowhere to put them (#44).
     if scratch_sidecar.is_some() && !cfg!(feature = "overlay-sidecar") {
