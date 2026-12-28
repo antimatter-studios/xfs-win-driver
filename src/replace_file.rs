@@ -72,21 +72,57 @@ fn hold(_directory: &Path) -> Option<File> {
     None
 }
 
+/// What has to be carried from the file being replaced to its replacement.
+struct Preserved {
+    permissions: Option<fs::Permissions>,
+    #[cfg(windows)]
+    dacl: Option<Vec<u8>>,
+}
+
+impl Preserved {
+    fn none() -> Self {
+        Self {
+            permissions: None,
+            #[cfg(windows)]
+            dacl: None,
+        }
+    }
+
+    /// Apply the preserved metadata before the new bytes are written, so a
+    /// private file's contents are never readable by others.
+    fn apply(&self, file: &File, path: &Path) -> io::Result<()> {
+        if let Some(permissions) = &self.permissions {
+            file.set_permissions(permissions.clone())?;
+        }
+        #[cfg(windows)]
+        if let Some(dacl) = &self.dacl {
+            windows_security::set_dacl(path, dacl)?;
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+        Ok(())
+    }
+}
+
 fn replace_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
     may_replace: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     // The path itself, not what a link there points to.
-    let permissions = match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
+    let preserved = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Preserved::none(),
         Err(e) => return Err(e),
-        Ok(found) if found.is_symlink() => None,
+        Ok(found) if found.is_symlink() => Preserved::none(),
         Ok(found) if found.is_file() => {
             // A rename needs no permission on the file it replaces. Opening
             // it, without truncating it, keeps a write-protected file safe.
             OpenOptions::new().write(true).open(path)?;
-            Some(found.permissions())
+            Preserved {
+                permissions: Some(found.permissions()),
+                #[cfg(windows)]
+                dacl: Some(windows_security::get_dacl(path)?),
+            }
         }
         Ok(_) => {
             return Err(io::Error::new(
@@ -96,10 +132,10 @@ fn replace_with(
         }
     };
     let (temporary, mut file) = create_beside(path)?;
-    // The permissions come first, so that a private file's new contents are
+    // Metadata comes first, so that a private file's new contents are
     // never readable by others.
-    let written = permissions
-        .map_or(Ok(()), |p| file.set_permissions(p))
+    let written = preserved
+        .apply(&file, &temporary)
         .and_then(|()| write(&mut file))
         // On the disk before the rename, so that a crash cannot leave the
         // new name on missing bytes.
@@ -116,12 +152,31 @@ fn replace_with(
     replaced
 }
 
+/// A fresh unpredictable suffix, so a temp name cannot be pre-created to
+/// block the replace (#104).
+fn unpredictable_suffix() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    let stack = 0u8;
+    hasher.write_usize(std::ptr::addr_of!(stack) as usize);
+    hasher.finish()
+}
+
 /// A new, empty file in the directory of `path`: a rename does not cross
 /// filesystems. `create_new` never opens a file or a link that exists.
 fn create_beside(path: &Path) -> io::Result<(PathBuf, File)> {
-    let mut attempt = 0u32;
-    loop {
-        let name = format!(".xfs-sidecar-{}-{attempt}.tmp", std::process::id());
+    for attempt in 0..128u32 {
+        let suffix = unpredictable_suffix() ^ (u64::from(attempt) << 32);
+        let name = format!(".xfs-sidecar-{suffix:016x}.tmp");
         let temporary = path.with_file_name(name);
         match OpenOptions::new()
             .write(true)
@@ -129,9 +184,95 @@ fn create_beside(path: &Path) -> io::Result<(PathBuf, File)> {
             .open(&temporary)
         {
             Ok(file) => return Ok((temporary, file)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists && attempt < 1000 => attempt += 1,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "could not create a temporary file beside the sidecar",
+    ))
+}
+
+/// Copy a destination file's DACL onto its replacement on Windows, using
+/// the platform security API directly so a build without the `mount`
+/// feature still compiles (#104).
+#[cfg(windows)]
+mod windows_security {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetFileSecurityW(
+            lp_file_name: *const u16,
+            requested_information: u32,
+            security_descriptor: *mut c_void,
+            length: u32,
+            length_needed: *mut u32,
+        ) -> i32;
+        fn SetFileSecurityW(
+            lp_file_name: *const u16,
+            security_information: u32,
+            security_descriptor: *const c_void,
+        ) -> i32;
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub(super) fn get_dacl(path: &Path) -> io::Result<Vec<u8>> {
+        let wide_path = wide(path);
+        let mut needed = 0u32;
+        unsafe {
+            GetFileSecurityW(
+                wide_path.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+        }
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetFileSecurityW(
+                wide_path.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                buf.as_mut_ptr().cast::<c_void>(),
+                needed,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(buf)
+    }
+
+    pub(super) fn set_dacl(path: &Path, descriptor: &[u8]) -> io::Result<()> {
+        let wide_path = wide(path);
+        let ok = unsafe {
+            SetFileSecurityW(
+                wide_path.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                descriptor.as_ptr().cast::<c_void>(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
