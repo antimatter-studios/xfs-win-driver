@@ -102,7 +102,7 @@ Two dismount policies decide what happens to the staged writes, and `--ro` refus
 | `--scratch-sidecar <PATH>` | Overlay state serialized to a JSON file at `<PATH>` on dismount. The released installers have it; a build without the [`overlay-sidecar` feature](#optional-sidecar-feature) refuses the option | Audit what was edited; replay later |
 | `--ro` | Reject all writes at the WinFsp callback layer with `STATUS_MEDIA_WRITE_PROTECTED` | Force read-only even on the "default" R/W mount |
 
-Every mounted volume reports a security descriptor that grants full control to SYSTEM and Administrators and read/traverse to Builtin Users. Ordinary users can browse the volume, while writes through the WinFsp callbacks require an elevated caller; automatic mounts created by the SYSTEM service use the same descriptor.
+Every mounted entry reports a security descriptor derived from its XFS mode and access ACL: SYSTEM and Administrators get full control, and Builtin Users get only the read/traverse rights the mode's "other" bits (or the ACL's `other` entry) allow. An owner-only file (0600) or directory (0700) is therefore not readable by every local user. POSIX uids and gids are not mapped to Windows SIDs yet, so the strict default treats every local user as "other": files that rely on owner or group permissions alone are limited to SYSTEM and Administrators. Writes through the WinFsp callbacks require an elevated caller; automatic mounts created by the SYSTEM service use the same per-entry descriptors.
 
 In a sidecar, a `CreatedDir` entry with `"opaque": true` took a deleted directory's place: the image's files below that path are gone, except where an entry of their own says otherwise. A sidecar from an older driver never has the field, so its absence there does not show that nothing was deleted.
 
@@ -110,7 +110,7 @@ In a sidecar, a `CreatedDir` entry with `"opaque": true` took a deleted director
 
 The right-click verb invokes [`installer/Mount-Xfs.ps1`](./installer/Mount-Xfs.ps1) which takes a `-ReadOnly` switch. To force the verb itself read-only, edit `HKCR\SystemFileAssociations\.img\shell\MountAsXfs\command` to add `-ReadOnly` to the script invocation.
 
-To force every auto-mount through `XfsWatcher` to be read-only, edit `HKLM\SOFTWARE\WOW6432Node\WinFsp\Services\xfs-mount\CommandLine` (32-bit registry view) and append ` --ro` to the default `mount %2 --drive %1 --part %3` template.
+To force every auto-mount through `XfsWatcher` to be read-only, edit `HKLM\SOFTWARE\WOW6432Node\WinFsp\Services\xfs-mount\CommandLine` (32-bit registry view) and append ` --ro` to the default `mount "%2" --drive "%1" --part %3` template.
 
 ### What the driver can read
 

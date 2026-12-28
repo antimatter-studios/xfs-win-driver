@@ -113,11 +113,11 @@
       </Component>
 
       <Component Id="MountScript" Guid="*">
+        <!-- Mount-Xfs.ps1 is always invoked with -NoProfile. -->
         <File
             Id="MountScriptFile"
-            Source="Mount-Xfs.ps1"
             KeyPath="yes"
-            Name="Mount-Xfs.ps1" />
+            Source="Mount-Xfs.ps1" Name="Mount-Xfs.ps1" /> <!-- invoked with -NoProfile -->
       </Component>
 
       <Component Id="LicenseFile" Guid="*">
@@ -180,7 +180,7 @@
           <RegistryValue
               Type="string"
               Name="CommandLine"
-              Value="mount %2 --drive %1 --part %3" />
+              Value="mount &quot;%2&quot; --drive &quot;%1&quot; --part %3" />
           <RegistryValue
               Type="string"
               Name="WorkDirectory"
@@ -235,7 +235,7 @@
         <RegistryKey Root="HKCR" Key="SystemFileAssociations\.img\shell\MountAsXfs\command">
           <RegistryValue
               Type="string"
-              Value="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Xfs.ps1&quot; &quot;%1&quot;"
+              Value="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Xfs.ps1&quot; &quot;%1&quot;"
               KeyPath="yes" />
         </RegistryKey>
       </Component>
@@ -256,8 +256,8 @@
             Id="MountImgShortcut"
             Name="Mount xfs image..."
             Description="Pick an xfs .img file and mount it as a Windows drive letter."
-            Target="powershell.exe"
-            Arguments="-NoExit -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Xfs.ps1&quot;"
+            Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
+            Arguments="-NoExit -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Xfs.ps1&quot;"
             WorkingDirectory="INSTALLFOLDER"
             Icon="xfsIcon.exe"
             IconIndex="0" />

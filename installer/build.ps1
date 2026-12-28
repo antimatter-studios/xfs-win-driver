@@ -69,7 +69,10 @@ param(
 
     [Parameter()]
     [ValidateSet('x64','arm64')]
-    [string]$Arch = 'x64'
+    [string]$Arch = 'x64',
+
+    [Parameter()]
+    [switch]$AllowUnverifiedWinFsp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,8 +87,8 @@ $ErrorActionPreference = 'Stop'
 #      https://github.com/winfsp/winfsp/releases.
 #   3. Update $WinFspSha256 -- copy from the release notes' "SHA256" block.
 #
-# Leaving $WinFspSha256 empty disables verification (DEV ONLY -- never ship
-# a bundle built that way; CI must hard-fail on empty).
+# Leaving $WinFspSha256 empty fails the build unless -AllowUnverifiedWinFsp
+# is passed explicitly for a development bundle; CI must hard-fail on empty.
 # ----------------------------------------------------------------------------
 $WinFspVersion = '2.1.25156'
 $WinFspMsiName = 'winfsp-2.1.25156.msi'
@@ -253,8 +256,10 @@ if ($WinFspSha256) {
         throw "WinFsp MSI SHA256 mismatch.`n  expected: $expected`n  actual:   $actual`nRemoved cached file; re-run after verifying $WinFspUrl."
     }
     Write-Host "WinFsp SHA256 verified."
+} elseif ($AllowUnverifiedWinFsp) {
+    Write-Warning "WinFspSha256 is empty -- building an unverified development bundle because -AllowUnverifiedWinFsp was passed."
 } else {
-    Write-Warning "WinFspSha256 is empty -- bundle will be built without integrity check. DO NOT RELEASE."
+    throw "WinFspSha256 is empty -- refuse to build a bundle without an integrity check. Set `$WinFspSha256 or pass -AllowUnverifiedWinFsp for a development build."
 }
 
 Push-Location $scriptDir
