@@ -1,5 +1,6 @@
-# Keeps a verified copy of the LLVM archives the installers are built with
-# on main, for when GitHub's release storage is down (#38).
+# Keeps a verified copy of the LLVM archives the installers are built with,
+# and of chore for CI, on main, for when GitHub's release storage is down
+# (#38, #89).
 #
 # release.yml runs on tags, and a run on a tag can read the cache entries saved
 # on main but not those another tag's run saved. GitHub also drops an entry
@@ -56,3 +57,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/fetch-llvm.sh ${{ matrix.llvm_arch }}
+
+  chore:
+    name: keep chore
+    # The action keeps what it verified; running it on main keeps the entry
+    # in use and readable by every branch and tag.
+    uses: antimatter-studios/rust-fs-core/.github/workflows/keep-chore.yml@latest
