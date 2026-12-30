@@ -255,9 +255,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "could not download $repo $tag" }
           $setup = (Get-ChildItem sibling\*-x64-Setup.exe).FullName
           Write-Host "beside erofs-win-driver $tag, $((Get-FileHash $setup).Hash)"
-          $check = '..\winfsp-fs-skeleton\scripts\side-by-side.ps1'
-          & $check -Action Add -Setup $setup -StillWorks xfs-win-driver, erofs-win-driver
-          & $check -Action Remove -Setup $setup -StillWorks xfs-win-driver
+          $check = 'scripts\side-by-side.ps1'
+          & $check -Action Add -Setup $setup -Driver xfs-win-driver -Arch $env:ARCH
+          & $check -Action Check -Driver erofs-win-driver -Arch $env:ARCH
+          & $check -Action Remove -Setup $setup -Driver xfs-win-driver -Arch $env:ARCH
           $programFiles = if ($env:ARCH -eq 'x86') { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
           Copy-Item "$programFiles\xfs-win-driver\xfs.exe" target\release\xfs.exe -Force
 
@@ -305,9 +306,13 @@ jobs:
       - name: erofs-win-driver goes back beside it, before it is uninstalled
         if: inputs.installer != ''
         shell: pwsh
+        env:
+          ARCH: ${{ inputs.arch }}
         run: |
           $setup = (Get-ChildItem sibling\*-x64-Setup.exe).FullName
-          & ..\winfsp-fs-skeleton\scripts\side-by-side.ps1 -Action Add -Setup $setup -StillWorks xfs-win-driver, erofs-win-driver
+          $check = 'scripts\side-by-side.ps1'
+          & $check -Action Add -Setup $setup -Driver xfs-win-driver -Arch $env:ARCH
+          & $check -Action Check -Driver erofs-win-driver -Arch $env:ARCH
 
       - name: uninstall it silently, and check nothing is left behind
         if: inputs.installer != ''
@@ -322,7 +327,9 @@ jobs:
       - name: erofs-win-driver still works once it is gone
         if: inputs.installer != ''
         shell: pwsh
-        run: ..\winfsp-fs-skeleton\scripts\side-by-side.ps1 -Action Check -StillWorks erofs-win-driver
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: scripts\side-by-side.ps1 -Action Check -Driver erofs-win-driver -Arch $env:ARCH
 
       - name: upload matrix logs and diagnostics
         if: always()
