@@ -25,6 +25,12 @@ on:
           arm64. Empty defaults to x64.
         type: string
         default: 'x64'
+      documentation_only:
+        description: >-
+          The change is known to be documentation alone: skip both jobs, which
+          still report under their own names. Left out: run the matrix.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,6 +47,7 @@ jobs:
   # it need both, and a Windows runner has neither.
   matrix-images:
     name: XFS image for the matrix
+    if: ${{ !inputs.documentation_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -73,6 +80,7 @@ jobs:
   # driver is built in place and the run is --no-ship.
   matrix:
     name: matrix (windows, WinFsp, test-matrix.json)
+    if: ${{ !inputs.documentation_only }}
     runs-on: windows-latest
     needs: [matrix-images]
     timeout-minutes: 60
