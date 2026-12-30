@@ -10,6 +10,59 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-30
+
+### Added
+
+- **Windows x86 (i686) installers.** The release workflow builds an x86 leg
+  for `i686-pc-windows-gnullvm`, resolving the newest LLVM-MinGW UCRT i686
+  archive at run time; the installer accepts PE Machine `0x14C` and uses
+  `ProgramFilesFolder`, and the installed matrix runs against the x86
+  installer under `Program Files (x86)` (#90).
+- Winget manifests and submission include the x86 Setup.exe, and the
+  installed-driver verification scripts know `Program Files (x86)`.
+
+- **Mounted entries map POSIX ownership to Windows SIDs when configured.**
+  `--uid-map UID=SID` / `--gid-map GID=SID` and `--wsl-sid-map` add owner,
+  group, and named-user/named-group ACL allow ACEs for mapped IDs while
+  SYSTEM and Administrators keep full control. With no mapping configured
+  the descriptor remains fail-closed, treating every local user as POSIX
+  `other`; unmapped IDs grant nothing beyond that.
+
+### Changed
+
+- **The installer bundles the newest WinFsp release.** It is resolved when
+  the installer is built, and its checksum and signature are verified (#56).
+
+### Fixed
+
+- the in-memory overlay enforces per-file, total-byte and entry-count limits and reports a clean disk-full or insufficient-resources error instead of allocating without bound
+- overwrite truncates to zero and reports a bounded, saturating allocation hint instead of the always-zero hint
+- file allocation sizes round up without overflowing near `u64::MAX`
+- sidecar replacement preserves the destination DACL on Windows and uses unpredictable temporary filenames
+- `get_security` returns the effective descriptor and `set_security` reports `STATUS_NOT_SUPPORTED` rather than false success
+- overlay write, resize, overwrite and rename read-modify-write paths are serialised
+
+- **The winget manifests carry the v0.1.1 installer hashes.** The arm64 and
+  x64 SHA-256 digests match the published v0.1.1 `Setup.exe` assets instead of
+  the v0.1.0 installers they replaced.
+
+### Security
+
+- **4Kn partitions mount with their own logical sector size.** Partition
+  slice offsets and lengths use `Partition.sector_size` with checked
+  arithmetic, rejecting overflow and partitions past the device end.
+- **Mounted entries report per-entry security descriptors.** SYSTEM and
+  Administrators keep full control, while Builtin Users receive only the
+  read/traverse rights permitted by the XFS mode's other bits (or the
+  access ACL's other entry), so owner-only files are not world-readable.
+- **The WinFsp launcher command line quotes its substituted arguments.**
+  Disk and drive arguments containing quotes or control characters are
+  refused before the volume is opened.
+- **Installer helpers invoke PowerShell by full path with `-NoProfile`,
+  and an empty WinFsp SHA-256 fails the bundle build unless
+  `-AllowUnverifiedWinFsp` is passed explicitly.**
+
 ## [0.1.1] — 2026-12-27
 
 ### Fixed
