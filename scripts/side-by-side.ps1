@@ -18,7 +18,7 @@ param(
     [string]$Arch = 'x64'
 )
 $ErrorActionPreference = 'Stop'
-$check = Join-Path $PSScriptRoot '..\winfsp-fs-skeleton\scripts\side-by-side.ps1'
+$check = Join-Path $PSScriptRoot '..\..\winfsp-fs-skeleton\scripts\side-by-side.ps1'
 $saved = $env:ProgramFiles
 if ($Arch -eq 'x86' -and $Driver -eq 'xfs-win-driver') {
     $env:ProgramFiles = ${env:ProgramFiles(x86)}
