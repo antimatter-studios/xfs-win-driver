@@ -35,7 +35,7 @@ vars:
   # ref, and never a commit of an unmerged pull request, which GitHub may
   # drop. scripts/check-skeleton-pin.sh refuses the last in CI.
   SKELETON_URL: https://github.com/antimatter-studios/winfsp-fs-skeleton.git
-  SKELETON_REF: ff9e2f76abb516f28afd947547a5caec60448bb9
+  SKELETON_REF: adeb5ccc915f7d08f3f4fb149277c3867bfdaecd
   # fs-windows-test-harness, which fs-test-harness became at v4.0.0: the
   # matrix runs through it, in CI as on a developer's Windows VM (#7).
   HARNESS_URL: https://github.com/antimatter-studios/fs-windows-test-harness.git
