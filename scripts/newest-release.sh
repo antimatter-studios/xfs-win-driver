@@ -2,7 +2,7 @@
 #
 # newest-release.sh -- which release of a tool is the newest, and its SHA-256.
 #
-#   newest-release.sh llvm-mingw|llvm x86_64|aarch64
+#   newest-release.sh llvm-mingw|llvm x86_64|aarch64|i686
 #   newest-release.sh winfsp
 #
 # Prints VERSION, NAME, URL and SHA256, separated by tabs. NAME is what the file
@@ -17,15 +17,19 @@
 # verified, which no kept copy excuses.
 set -euo pipefail
 
-usage() { echo "usage: newest-release.sh llvm-mingw|llvm x86_64|aarch64 | winfsp" >&2; exit 2; }
+usage() { echo "usage: newest-release.sh llvm-mingw|llvm x86_64|aarch64|i686 | winfsp" >&2; exit 2; }
 case "${1:-} ${2:-}" in
-    "llvm-mingw x86_64" | "llvm-mingw aarch64")
+    "llvm-mingw x86_64" | "llvm-mingw aarch64" | "llvm-mingw i686")
         repo=mstorsjo/llvm-mingw
         file="^llvm-mingw-(?<v>[0-9]+)-ucrt-$2[.]zip\$" ;;
-    # The archive rather than the MSI, so nothing is installed.
-    "llvm x86_64" | "llvm aarch64")
+    # The archive rather than the MSI, so nothing is installed. LLVM
+    # publishes Windows archives for x86_64 and aarch64 hosts only; an i686
+    # build runs on an x86_64 host, so its libclang is the x86_64 one.
+    "llvm x86_64" | "llvm aarch64" | "llvm i686")
         repo=llvm/llvm-project
-        file="^clang[+]llvm-(?<v>[0-9.]+)-$2-pc-windows-msvc[.]tar[.]zst\$" ;;
+        host_arch="$2"
+        [ "$2" != i686 ] || host_arch=x86_64
+        file="^clang[+]llvm-(?<v>[0-9.]+)-$host_arch-pc-windows-msvc[.]tar[.]zst\$" ;;
     "winfsp ")
         repo=winfsp/winfsp
         file="^winfsp-(?<v>[0-9.]+)[.]msi\$" ;;

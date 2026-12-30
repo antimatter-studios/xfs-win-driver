@@ -47,7 +47,10 @@
       <ComponentGroupRef Id="StartMenuComponents" />
     </Feature>
 
-    <StandardDirectory Id="ProgramFiles64Folder">
+    <!-- x86 uses ProgramFilesFolder (Program Files (x86)); x64/arm64 use
+         ProgramFiles64Folder. build.ps1 passes the matching id as
+         $(var.ProgramFilesFolder). -->
+    <StandardDirectory Id="$(var.ProgramFilesFolder)">
       <Directory Id="INSTALLFOLDER" Name="xfs-win-driver" />
     </StandardDirectory>
 
