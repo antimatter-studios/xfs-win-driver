@@ -249,14 +249,21 @@ fn the_docs_and_a_changelog_fragment_cover_x86() {
         "installer/README.md does not document the x86 install path"
     );
 
+    // Before a release the change is a fragment; a release gathers it into
+    // CHANGELOG.md and deletes the fragment, so the released section carries
+    // the entry instead.
     let fragment = "changelog.d/ci-90-windows-x86-installers.md";
-    assert!(
-        exists(fragment),
-        "no changelog fragment at {fragment}"
-    );
-    let text = read(fragment);
-    assert!(
-        text.contains("x86") && text.contains("- "),
-        "the changelog fragment does not describe the x86 change"
-    );
+    if exists(fragment) {
+        let text = read(fragment);
+        assert!(
+            text.contains("x86") && text.contains("- "),
+            "the changelog fragment does not describe the x86 change"
+        );
+    } else {
+        let changelog = read("CHANGELOG.md");
+        assert!(
+            changelog.contains("Windows x86 (i686) installers"),
+            "neither the changelog fragment at {fragment} nor CHANGELOG.md describes the x86 change"
+        );
+    }
 }
