@@ -49,9 +49,10 @@ jobs:
   # every one is documentation. The change is the pull request's diff, the
   # merge queue group's (its base_sha to its head_sha: what the queue is about
   # to land), or a push to main's (before to after); a push it cannot diff
-  # runs everything. The expensive jobs run
-  # only when the answer is true, and ci-ok accepts their skip when, and only
-  # when, it is false.
+  # runs everything. The fixture oracle, the Windows check and the matrix are
+  # skipped when, and only when, the answer is false, and ci-ok accepts their
+  # skip then alone. A changes job that failed or gave no answer runs them:
+  # GitHub counts a skipped required check as passed.
   changes:
     name: changes (does this need the full pipeline?)
     runs-on: ubuntu-latest
@@ -203,7 +204,7 @@ jobs:
   fixtures:
     name: test against a real XFS filesystem
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.code == 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -319,7 +320,7 @@ jobs:
   windows:
     name: check (windows, mount + service)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.code == 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -451,13 +452,20 @@ jobs:
   matrix:
     name: matrix
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Never skipped for documentation: a skipped caller reports only itself,
+    # and the two required `matrix / ...` checks would never exist (#35). The
+    # called jobs skip instead, under their own names, and only when `changes`
+    # succeeded and answered false: a failed or undecided `changes` runs the matrix.
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/matrix.yml
+    with:
+      documentation_only: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'false' }}
 
-  # THE ONE REQUIRED CHECK. Branch protection names this job instead of each
-  # job above, so a job can be added, renamed or split without leaving a
-  # required check that never reports. It accepts a skipped job only when
-  # the change was documentation alone.
+  # EVERY JOB ABOVE IN ONE ANSWER, and not a required check: .github-guard and
+  # branch protection name the portable, fixtures, windows and matrix checks
+  # instead, so a red changes job shows here and does not block a merge. It
+  # accepts a skipped job only when the change was documentation alone.
+  # tests/required_checks.rs holds this comment to .github-guard.
   ci-ok:
     name: ci-ok
     if: always()
